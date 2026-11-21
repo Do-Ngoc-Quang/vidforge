@@ -42,10 +42,22 @@ pub async fn apply(store: &Store, project_id: &str, op: TimelineOp) -> R<()> {
     Ok(())
 }
 
+/// Channel media placed around the scenes by `build`.
+#[derive(Debug, Default)]
+pub struct Extras {
+    pub intro: Option<Asset>,
+    pub outro: Option<Asset>,
+    /// looped under the whole video on the music track, quiet, fading out at the end
+    pub music: Option<Asset>,
+}
+
+pub const MUSIC_VOLUME: f64 = 0.15;
+
 /// Lay scenes out end to end: latest shot on the video track, latest voice on track 1, optional
 /// subtitles from the narration. Each scene lasts as long as its voice (else its shot, else 5 s).
-/// Clips on other tracks (music, imports) are kept.
-pub async fn build(store: &Store, project_id: &str, subtitles: bool) -> R<()> {
+/// Intro/outro go before/after the scenes. Clips on other tracks are kept, except the music
+/// track when `extras.music` replaces it.
+pub async fn build(store: &Store, project_id: &str, subtitles: bool, extras: &Extras) -> R<()> {
     let tracks = store.tracks(project_id).await?;
     let track = |idx: i64| tracks.iter().find(|t| t.idx == idx).map(|t| t.id.clone());
     let (Some(tv), Some(ta), Some(tt)) = (track(0), track(1), track(3)) else { return err("dự án thiếu track mặc định") };
@@ -56,6 +68,11 @@ pub async fn build(store: &Store, project_id: &str, subtitles: bool) -> R<()> {
         id: uuid::Uuid::new_v4().to_string(), track_id: track_id.into(), asset_id, start_ms, in_ms: 0, out_ms: Some(out_ms), volume: 1.0, transform_json: transform,
     };
     let mut cursor = 0;
+    if let Some(a) = &extras.intro {
+        let len = duration_ms(a).unwrap_or(3000);
+        clips.push(new(&tv, Some(a.id.clone()), 0, len, None));
+        cursor = len;
+    }
     for sc in store.scenes(project_id).await? {
         let voice = latest(&sc.id, "voice");
         let video = latest(&sc.id, "video");
@@ -70,6 +87,26 @@ pub async fn build(store: &Store, project_id: &str, subtitles: bool) -> R<()> {
             clips.push(new(&tt, None, cursor, len, Some(json!({ "text": sc.narration, "size": 42, "y": 0.85 }).to_string())));
         }
         cursor += len;
+    }
+    if let Some(a) = &extras.outro {
+        let len = duration_ms(a).unwrap_or(3000);
+        clips.push(new(&tv, Some(a.id.clone()), cursor, len, None));
+        cursor += len;
+    }
+    if let Some(a) = &extras.music {
+        let Some(tm) = track(2) else { return err("dự án thiếu track nhạc") };
+        clips.retain(|c| c.track_id != tm);
+        let dur = duration_ms(a).unwrap_or(0).max(1000);
+        let mut start = 0;
+        while start < cursor {
+            let mut c = new(&tm, Some(a.id.clone()), start, dur.min(cursor - start), None);
+            c.volume = MUSIC_VOLUME;
+            clips.push(c);
+            start += dur;
+        }
+        if let Some(last) = clips.iter_mut().rev().find(|c| c.track_id == tm) {
+            last.transform_json = Some(json!({ "fade_out_ms": 1500 }).to_string());
+        }
     }
     store.apply_edit(project_id, clips).await?;
     Ok(())
@@ -206,4 +243,29 @@ pub async fn status(store: &Store, project_id: &str) -> R<Status> {
         b.push(if s.has_export { "Bản xuất 1080p cũ hơn timeline hiện tại".into() } else { "Chưa xuất bản 1080p".into() });
     }
     Ok(s)
+}
+
+#[tokio::test]
+async fn build_places_intro_outro_and_loops_music() {
+    let store = Store::memory().await.unwrap();
+    store.sync_workspace("w", "W").await.unwrap();
+    let p = store.create_project("w", "T", "", "16:9", 0).await.unwrap();
+    store.replace_scenes(&p.id, &[("lời".into(), "hình".into())]).await.unwrap();
+    let sc = &store.scenes(&p.id).await.unwrap()[0];
+    let ms = |d: i64| Some(json!({ "duration_ms": d }).to_string());
+    store.add_asset(&p.id, Some(&sc.id), "voice", "v.m4a", ms(5000).as_deref()).await.unwrap();
+    let intro = store.add_asset(&p.id, None, "video", "i.mp4", ms(3000).as_deref()).await.unwrap();
+    let outro = store.add_asset(&p.id, None, "video", "o.mp4", ms(2000).as_deref()).await.unwrap();
+    let music = store.add_asset(&p.id, None, "music", "m.m4a", ms(4000).as_deref()).await.unwrap();
+    let ex = Extras { intro: Some(intro.clone()), outro: Some(outro.clone()), music: Some(music.clone()) };
+    build(&store, &p.id, false, &ex).await.unwrap();
+    build(&store, &p.id, false, &ex).await.unwrap(); // rebuild must not stack music
+    let clips = store.clips(&p.id).await.unwrap();
+    let at = |id: &str| clips.iter().filter(|c| c.asset_id.as_deref() == Some(id)).map(|c| (c.start_ms, c.out_ms.unwrap())).collect::<Vec<_>>();
+    assert_eq!(at(&intro.id), vec![(0, 3000)]);
+    assert_eq!(at(&outro.id), vec![(8000, 2000)]);
+    assert_eq!(at(&music.id), vec![(0, 4000), (4000, 4000), (8000, 2000)]);
+    let voice = clips.iter().find(|c| c.track_id != clips[0].track_id && c.start_ms == 3000);
+    assert!(voice.is_some(), "scene starts after the intro");
+    assert!(clips.iter().filter(|c| c.asset_id.as_deref() == Some(&music.id)).last().unwrap().transform_json.is_some());
 }

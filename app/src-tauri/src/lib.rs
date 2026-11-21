@@ -151,8 +151,19 @@ async fn library_delete(app: S<'_>, id: String) -> R<()> {
 /// Copy a library item into a project as an imported asset.
 #[tauri::command]
 async fn library_use(app: S<'_>, project_id: String, id: String) -> R<Asset> {
-    let item = app.store.library_item(&id).await?;
-    import_file(&app, &project_id, &item.path, if item.kind == "music" { "music" } else { "video" }).await
+    library_asset(&app, &project_id, &id).await
+}
+
+/// Project copy of a library item: reused if already imported, else imported now.
+async fn library_asset(app: &App, project_id: &str, id: &str) -> R<Asset> {
+    let item = app.store.library_item(id).await?;
+    let existing = app.store.assets(project_id).await?.into_iter().find(|a| {
+        a.meta_json.as_deref().and_then(|m| serde_json::from_str::<Value>(m).ok()).is_some_and(|m| m["library_id"] == id)
+    });
+    match existing {
+        Some(a) => Ok(a),
+        None => import_file(app, project_id, &item.path, if item.kind == "music" { "music" } else { "video" }, Some(id)).await,
+    }
 }
 
 #[derive(Serialize)]
@@ -237,10 +248,13 @@ async fn idea_delete(app: S<'_>, id: String) -> R<()> {
 }
 
 #[tauri::command]
-async fn idea_start(app: S<'_>, id: String, workspace: String) -> R<Project> {
+async fn idea_start(app: S<'_>, id: String, workspace: String, write_script: Option<bool>) -> R<Project> {
     let ws = app.workspace(&workspace)?;
     let p = app.store.idea_to_project(&id, &ws.aspect_ratio, ws.checklist.items.len()).await?;
     app.media(&p.id)?;
+    if write_script.unwrap_or(false) {
+        app.enqueue(&p.id, None, "script", json!({ "topic": p.topic })).await?;
+    }
     app.project_changed(&p.id, "project");
     Ok(p)
 }
@@ -431,10 +445,10 @@ async fn shots_generate_all(app: S<'_>, project_id: String, draft: bool, resolut
 /// Copy a user file (screen recording, music) into the project and probe it.
 #[tauri::command]
 async fn asset_import(app: S<'_>, project_id: String, path: String, kind: String) -> R<Asset> {
-    import_file(&app, &project_id, &path, &kind).await
+    import_file(&app, &project_id, &path, &kind, None).await
 }
 
-async fn import_file(app: &App, project_id: &str, path: &str, kind: &str) -> R<Asset> {
+async fn import_file(app: &App, project_id: &str, path: &str, kind: &str, library_id: Option<&str>) -> R<Asset> {
     if !["video", "music"].contains(&kind) {
         return err("chỉ nhập được video hoặc nhạc");
     }
@@ -446,7 +460,7 @@ async fn import_file(app: &App, project_id: &str, path: &str, kind: &str) -> R<A
     let name = src.file_name().ok_or(AppError("đường dẫn sai".into()))?.to_string_lossy().to_string();
     let dst = app.media(project_id)?.join(format!("import_{}_{name}", &uuid::Uuid::new_v4().to_string()[..8]));
     std::fs::copy(&src, &dst)?;
-    let meta = json!({ "duration_ms": probe.duration_ms, "width": probe.width, "height": probe.height, "has_video": probe.has_video, "has_audio": probe.has_audio, "original": path });
+    let meta = json!({ "duration_ms": probe.duration_ms, "width": probe.width, "height": probe.height, "has_video": probe.has_video, "has_audio": probe.has_audio, "original": path, "library_id": library_id });
     let a = app.store.add_asset(project_id, None, kind, &dst.display().to_string(), Some(&meta.to_string())).await?;
     if kind == "video" {
         app.enqueue(project_id, None, "proxy", json!({ "asset_id": a.id })).await?;
@@ -479,9 +493,33 @@ async fn job_retry(app: S<'_>, id: String) -> R<()> {
     Ok(())
 }
 
+/// Library item ids to place around the scenes; `None`/empty = leave out.
+#[derive(serde::Deserialize, Default)]
+struct BuildExtras {
+    intro: Option<String>,
+    outro: Option<String>,
+    music: Option<String>,
+}
+
 #[tauri::command]
-async fn timeline_build(app: S<'_>, project_id: String, subtitles: bool) -> R<()> {
-    timeline::build(&app.store, &project_id, subtitles).await?;
+async fn timeline_build(app: S<'_>, project_id: String, subtitles: bool, extras: Option<BuildExtras>) -> R<()> {
+    let p = app.store.project(&project_id).await?;
+    // no choice given: the newest intro, outro and music of the workspace library
+    let extras = match extras {
+        Some(e) => e,
+        None => {
+            let lib = app.store.library(&p.workspace_id).await?;
+            let newest = |k: &str| lib.iter().find(|i| i.kind == k).map(|i| i.id.clone());
+            BuildExtras { intro: newest("intro"), outro: newest("outro"), music: newest("music") }
+        }
+    };
+    let mut ex = timeline::Extras::default();
+    for (id, slot) in [(extras.intro, &mut ex.intro), (extras.outro, &mut ex.outro), (extras.music, &mut ex.music)] {
+        if let Some(id) = id.filter(|i| !i.is_empty()) {
+            *slot = Some(library_asset(&app, &project_id, &id).await?);
+        }
+    }
+    timeline::build(&app.store, &project_id, subtitles, &ex).await?;
     app.project_changed(&project_id, "timeline");
     Ok(())
 }
@@ -663,7 +701,7 @@ mod tests {
         let assets = app.store.assets(&p.id).await.unwrap();
         assert_eq!(assets.iter().filter(|a| a.kind == "proxy").count(), 2);
 
-        timeline::build(&app.store, &p.id, true).await.unwrap();
+        timeline::build(&app.store, &p.id, true, &Default::default()).await.unwrap();
         let clips = app.store.clips(&p.id).await.unwrap();
         assert_eq!(clips.len(), 2 + 2 + 5); // 2 shots, 2 voices, 5 subtitles
         let j = app.enqueue(&p.id, None, "export", json!({ "preview": true })).await.unwrap();

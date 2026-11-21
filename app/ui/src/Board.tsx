@@ -67,6 +67,7 @@ export function Board({ ws, projects, onOpen, onError }: {
 }) {
   const [tab, setTab] = useState<'board' | 'settings' | 'library'>('board')
   const [ideas, setIdeas] = useState<Idea[]>([])
+  const [picked, setPicked] = useState<string[]>([])
   const [title, setTitle] = useState('')
   const reload = useCallback(() => call<Idea[]>('idea_list', { workspace: ws.slug }).then(setIdeas).catch((e) => onError(errText(e))), [ws.slug, onError])
   useEffect(() => {
@@ -86,6 +87,13 @@ export function Board({ ws, projects, onOpen, onError }: {
     if (!title.trim()) return
     await run('idea_add', { workspace: ws.slug, title, note: '' })
     setTitle('')
+  }
+
+  const startPicked = async () => {
+    const ids = picked.filter((id) => ideas.some((i) => i.id === id))
+    if (!ids.length || !(await ask(`Tạo ${ids.length} dự án và viết kịch bản cho từng dự án?`, { okLabel: 'Tạo và viết', cancelLabel: 'Hủy' }))) return
+    for (const id of ids) await run('idea_start', { id, workspace: ws.slug, writeScript: true })
+    setPicked([])
   }
 
   const mine = projects.filter((p) => p.workspace_id === ws.slug && !p.archived)
@@ -109,9 +117,21 @@ export function Board({ ws, projects, onOpen, onError }: {
           <form className="row" onSubmit={(e) => (e.preventDefault(), addIdea())}>
             <input className="grow" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Thêm ý tưởng…" title="Enter để lưu" aria-label="Ý tưởng mới" />
           </form>
+          {ideas.length > 1 && (
+            <div className="row">
+              <label className="inline small"><input type="checkbox" checked={picked.length === ideas.length} onChange={(e) => setPicked(e.target.checked ? ideas.map((i) => i.id) : [])} /> Chọn tất cả</label>
+              <span className="grow" />
+              <button className="primary small-btn" disabled={!picked.length} onClick={startPicked} title="Mỗi ý tưởng thành một dự án, kịch bản được viết trong hàng đợi">
+                Bắt đầu {picked.length || ''} + viết kịch bản
+              </button>
+            </div>
+          )}
           {ideas.map((i) => (
             <div key={i.id} className="bcard idea">
-              <div>{i.title}</div>
+              <label className="inline">
+                {ideas.length > 1 && <input type="checkbox" checked={picked.includes(i.id)} onChange={(e) => setPicked(e.target.checked ? [...picked, i.id] : picked.filter((x) => x !== i.id))} aria-label={`Chọn ${i.title}`} />}
+                {i.title}
+              </label>
               <div className="row">
                 <button
                   className="primary small-btn"

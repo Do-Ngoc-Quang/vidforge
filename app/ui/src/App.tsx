@@ -59,6 +59,23 @@ export default function App() {
     }
   }
 
+  // Ctrl+0 home, Ctrl+1..9 workspace boards, Ctrl+N new project, Ctrl+K quick open
+  const [palette, setPalette] = useState(false)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!e.ctrlKey || e.altKey || e.shiftKey) return
+      const k = e.key.toLowerCase()
+      if (k === 'k') setPalette((v) => !v)
+      else if (k === 'n') setCreating(true)
+      else if (k === '0') (setFilter(''), setCurrent(null))
+      else if (/^[1-9]$/.test(k) && workspaces[+k - 1]) (setFilter(workspaces[+k - 1].slug), setCurrent(null))
+      else return
+      e.preventDefault()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [workspaces])
+
   const wsName = (slug: string) => workspaces.find((w) => w.slug === slug)?.name ?? slug
   const shown = projects.filter((p) => !filter || p.workspace_id === filter)
   const currentProject = projects.find((p) => p.id === current)
@@ -98,7 +115,8 @@ export default function App() {
         <div className="row section-head">
           <h4>Dự án</h4>
           <span className="grow" />
-          <button className="primary small-btn" onClick={() => setCreating(true)}>+ Dự án mới</button>
+          <button className="small-btn" onClick={() => setPalette(true)} title="Ctrl+K">Tìm</button>
+          <button className="primary small-btn" onClick={() => setCreating(true)} title="Ctrl+N">+ Dự án mới</button>
         </div>
         <ul className="cards">
           {shown.map((p) => (
@@ -141,6 +159,20 @@ export default function App() {
           <Home workspaces={workspaces} projects={projects} onWorkspace={setFilter} onOpen={setCurrent} />
         )}
       </main>
+      {palette && (
+        <Palette
+          workspaces={workspaces}
+          projects={projects}
+          onClose={() => setPalette(false)}
+          onPick={(kind, id) => {
+            setPalette(false)
+            if (kind === 'project') setCurrent(id)
+            else if (kind === 'ws') (setFilter(id), setCurrent(null))
+            else if (id === 'home') (setFilter(''), setCurrent(null))
+            else setCreating(true)
+          }}
+        />
+      )}
       {creating && (
         <NewProject
           workspaces={workspaces}
@@ -212,6 +244,57 @@ function ProjectCard({ p, ws, active, onOpen, onRename, onDuplicate, onArchive }
         </div>
       )}
     </li>
+  )
+}
+
+type Hit = { kind: 'project' | 'ws' | 'cmd'; id: string; label: string; hint: string }
+/** Ctrl+K: type to jump to a project, a workspace or a command. */
+function Palette({ workspaces, projects, onClose, onPick }: {
+  workspaces: Workspace[]
+  projects: Card[]
+  onClose: () => void
+  onPick: (kind: Hit['kind'], id: string) => void
+}) {
+  const [q, setQ] = useState('')
+  const [i, setI] = useState(0)
+  // accent-insensitive match: "tai chinh" finds "Tài chính"
+  const norm = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd').replace(/Đ/g, 'D').toLowerCase()
+  const all: Hit[] = [
+    { kind: 'cmd', id: 'new', label: 'Dự án mới', hint: 'Ctrl+N' },
+    { kind: 'cmd', id: 'home', label: 'Trang chủ', hint: 'Ctrl+0' },
+    ...workspaces.map((w, n) => ({ kind: 'ws' as const, id: w.slug, label: w.name, hint: n < 9 ? `Ctrl+${n + 1}` : 'không gian' })),
+    ...projects.filter((p) => !p.archived).map((p) => ({ kind: 'project' as const, id: p.id, label: p.title, hint: workspaces.find((w) => w.slug === p.workspace_id)?.name ?? '' })),
+  ]
+  const hits = all.filter((h) => !q.trim() || norm(`${h.label} ${h.hint}`).includes(norm(q.trim()))).slice(0, 12)
+  const pick = (h?: Hit) => h && onPick(h.kind, h.id)
+  return (
+    <div className="modal-backdrop" onMouseDown={onClose}>
+      <div className="modal palette" role="dialog" aria-label="Mở nhanh" onMouseDown={(e) => e.stopPropagation()}>
+        <input
+          autoFocus
+          value={q}
+          placeholder="Tìm dự án, không gian, lệnh…"
+          aria-label="Tìm nhanh"
+          onChange={(e) => (setQ(e.target.value), setI(0))}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') onClose()
+            else if (e.key === 'ArrowDown') (e.preventDefault(), setI(Math.min(i + 1, hits.length - 1)))
+            else if (e.key === 'ArrowUp') (e.preventDefault(), setI(Math.max(i - 1, 0)))
+            else if (e.key === 'Enter') pick(hits[i])
+          }}
+        />
+        <ul className="hits" role="listbox">
+          {hits.map((h, n) => (
+            <li key={h.kind + h.id} role="option" aria-selected={n === i} className={n === i ? 'on' : ''} onMouseEnter={() => setI(n)} onClick={() => pick(h)}>
+              <span className="pill">{{ project: 'dự án', ws: 'không gian', cmd: 'lệnh' }[h.kind]}</span>
+              <span className="grow">{h.label}</span>
+              <span className="muted small">{h.hint}</span>
+            </li>
+          ))}
+          {!hits.length && <li className="muted">Không thấy gì</li>}
+        </ul>
+      </div>
+    </div>
   )
 }
 

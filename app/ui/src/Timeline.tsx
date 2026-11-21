@@ -1,7 +1,7 @@
 import { ask } from '@tauri-apps/plugin-dialog'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import StaleBanner from './StaleBanner'
-import { call, clipEnd, fileUrl, fmt, meta, previewPath, transform, type Asset, type Bundle, type Clip, type TimelineOp, type Track, type Transform } from './api'
+import { call, clipEnd, fileUrl, fmt, meta, previewPath, transform, type Asset, type Bundle, type Clip, type LibraryItem, type TimelineOp, type Track, type Transform } from './api'
 
 type Run = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>
 const TRACK_NAME: Record<number, string> = { 0: 'Hình', 1: 'Giọng', 2: 'Nhạc / hiệu ứng', 3: 'Chữ' }
@@ -14,6 +14,16 @@ export default function Timeline({ b, run }: { b: Bundle; run: Run }) {
   const [playing, setPlaying] = useState(false)
   const [sel, setSel] = useState<string | null>(null)
   const [subtitles, setSubtitles] = useState(true)
+  // channel media from the workspace library; default: newest of each kind
+  const [library, setLibrary] = useState<LibraryItem[]>([])
+  const [extras, setExtras] = useState<Record<'intro' | 'outro' | 'music', string>>({ intro: '', outro: '', music: '' })
+  useEffect(() => {
+    call<LibraryItem[]>('library_list', { workspace: b.project.workspace_id }).then((lib) => {
+      setLibrary(lib)
+      const newest = (k: string) => lib.find((i) => i.kind === k)?.id ?? ''
+      setExtras({ intro: newest('intro'), outro: newest('outro'), music: newest('music') })
+    }).catch(() => setLibrary([]))
+  }, [b.project.workspace_id])
   const [drag, setDrag] = useState<{ id: string; x0: number; start0: number; dx: number } | null>(null)
   const tRef = useRef(0)
   tRef.current = t
@@ -107,11 +117,17 @@ export default function Timeline({ b, run }: { b: Bundle; run: Run }) {
         <span className="mono">{fmt(t)} / {fmt(total)}</span>
         <button
           className="primary"
-          onClick={async () => (!b.clips.length || (await ask('Dựng lại sẽ thay các track hình, giọng, chữ (hoàn tác được). Tiếp tục?'))) && run('timeline_build', { projectId: pid, subtitles })}
+          onClick={async () => (!b.clips.length || (await ask('Dựng lại sẽ thay các track hình, giọng, chữ (hoàn tác được). Tiếp tục?'))) && run('timeline_build', { projectId: pid, subtitles, extras })}
         >
           Dựng từ cảnh
         </button>
         <label className="inline"><input type="checkbox" checked={subtitles} onChange={(e) => setSubtitles(e.target.checked)} /> phụ đề từ lời đọc</label>
+        {(['intro', 'outro', 'music'] as const).filter((k) => library.some((i) => i.kind === k)).map((k) => (
+          <select key={k} value={extras[k]} onChange={(e) => setExtras({ ...extras, [k]: e.target.value })} aria-label={`${k} khi dựng`} title="Từ thư viện không gian, gắn khi bấm Dựng từ cảnh">
+            <option value="">{{ intro: 'Không intro', outro: 'Không outro', music: 'Không nhạc' }[k]}</option>
+            {library.filter((i) => i.kind === k).map((i) => <option key={i.id} value={i.id}>{{ intro: 'Intro', outro: 'Outro', music: 'Nhạc' }[k]}: {i.name}</option>)}
+          </select>
+        ))}
         <button onClick={() => run('timeline_undo', { projectId: pid })} title="Ctrl+Z">↶ Hoàn tác</button>
         <button onClick={() => run('timeline_redo', { projectId: pid })} title="Ctrl+Y">↷ Làm lại</button>
         <AddClip b={b} t={t} apply={apply} />

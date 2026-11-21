@@ -82,7 +82,6 @@ Chạy: `cd app/src-tauri && cargo tauri dev`. Test: `cargo test --workspace` (c
 - **Bảng không gian:** cột Ý tưởng cùng 5 cột Kịch bản, Giọng & cảnh, Dựng, Sẵn sàng, Đã đăng. Bước được suy ra từ tiến độ, không lưu riêng. Ảnh: `docs/ux/18-board.png`.
 - **Ý tưởng:** bảng `ideas` (migration 0004). Nút "Bắt đầu" tạo dự án theo mặc định của không gian, rồi xóa ý tưởng đó.
 - **Đã đăng:** cột `projects.published_at` và `youtube_url`. Chỉ đánh dấu được khi dự án đã sẵn sàng; liên kết phải dùng https và có thể để trống.
-- **Còn lại:** đợt C (viết kịch bản hàng loạt, tự gắn intro/outro/nhạc khi dựng, phím tắt).
 
 ## L. Cài đặt không gian và thư viện (đợt B, 2026-11-21)
 
@@ -91,4 +90,10 @@ Chạy: `cd app/src-tauri && cargo tauri dev`. Test: `cargo test --workspace` (c
 - **Danh sách kiểm tra:** đổi số mục thì checklist của các dự án trong không gian được cắt bớt hoặc thêm ô chưa tick. Dự án nào có thêm mục mới sẽ mất trạng thái "sẵn sàng".
 - **Ảnh tham chiếu:** được chép vào `workspaces/<slug>/refs/`. Khi có ảnh, yêu cầu sinh cảnh chạy ở chế độ `omni_reference` và kèm các ảnh đó.
 - **Thư viện:** bảng `library` (migration 0005) gồm intro, outro, nhạc nền và cảnh dùng lại; tệp lưu ở `<data>/library/<slug>/`. Tab Giọng & cảnh có thêm ô "Từ thư viện…", chọn một mục thì mục đó được chép vào dự án như tệp nhập. Ảnh: `docs/ux/21`.
-- **Chưa làm:** logo (engine chưa hỗ trợ ảnh tĩnh), tự đặt intro/outro/nhạc lên timeline (đợt C).
+- **Chưa làm:** logo (engine chưa hỗ trợ ảnh tĩnh)
+
+## M. Làm nhanh hơn (đợt C, 2026-11-21)
+
+- **Bắt đầu nhiều ý tưởng cùng lúc:** tick chọn ý tưởng trên bảng, bấm "Bắt đầu N + viết kịch bản". Mỗi ý tưởng thành một dự án và việc viết kịch bản được đưa vào hàng đợi. Ảnh: `docs/ux/22`.
+- **Dựng kèm intro, outro, nhạc:** "Dựng từ cảnh" tự đặt intro ở đầu, outro ở cuối và nhạc nền lặp hết video (âm lượng 0,15, giảm dần 1,5 giây ở cuối). Mặc định lấy mục mới nhất của từng loại trong thư viện; có ô chọn để đổi mục hoặc bỏ. Tệp đã chép vào dự án được dùng lại khi dựng lại. Ảnh: `docs/ux/23`.
+- **Phím tắt:** Ctrl+K mở nhanh (tìm không dấu theo dự án, không gian, lệnh), Ctrl+N tạo dự án mới, Ctrl+0 về trang chủ, Ctrl+1..5 mở bảng không gian. Ảnh: `docs/ux/24`.

@@ -224,3 +224,9 @@ label.inline, label.check { display: inline-flex; gap: 6px; align-items: center;
 .preview { margin: 0; white-space: pre-wrap; font-size: 12px; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 8px; max-height: 340px; overflow: auto; }
 .library { display: grid; grid-template-columns: repeat(4, minmax(180px, 1fr)); gap: 8px; align-items: start; }
 .library audio { width: 100%; }
+
+/* quick open */
+.palette { width: 560px; align-self: flex-start; margin-top: 12vh; }
+.hits { list-style: none; margin: 8px 0 0; padding: 0; max-height: 50vh; overflow: auto; }
+.hits li { display: flex; gap: 8px; align-items: center; padding: 6px 8px; border-radius: 6px; cursor: pointer; }
+.hits li.on { background: #263557; }
