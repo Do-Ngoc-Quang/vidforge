@@ -529,6 +529,11 @@ impl Store {
         Ok(sqlx::query("DELETE FROM jobs WHERE project_id = ?1 AND status = 'succeeded'").bind(project_id).execute(&self.pool).await?.rows_affected())
     }
 
+    /// Remove failed and canceled jobs (their scene may be gone, so a retry can never work).
+    pub async fn clear_failed_jobs(&self, project_id: &str) -> Result<u64> {
+        Ok(sqlx::query("DELETE FROM jobs WHERE project_id = ?1 AND status IN ('failed', 'canceled')").bind(project_id).execute(&self.pool).await?.rows_affected())
+    }
+
     /// Jobs left `running` by a previous session.
     pub async fn interrupted(&self) -> Result<Vec<Job>> {
         Ok(sqlx::query_as("SELECT * FROM jobs WHERE status = 'running'").fetch_all(&self.pool).await?)

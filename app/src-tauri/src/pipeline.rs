@@ -202,7 +202,7 @@ async fn execute(app: &Arc<App>, job: &Job) -> R<Value> {
             if app.providers.mode == "local" {
                 prompt.push_str("
 
-Lưu ý: hình do mô hình ảnh nhỏ vẽ nên không viết được chữ. Mỗi visual_prompt (tiếng Anh) phải mô tả MỘT cảnh vật thể cụ thể, ẩn dụ trực quan (ví dụ: cây mọc từ chồng đồng xu, đồng hồ cát, két sắt, người đứng trước đường chân trời). Tuyệt đối không biểu đồ, bảng, sơ đồ, biển báo, chữ hay số.");
+Lưu ý: hình do mô hình ảnh nhỏ vẽ nên không viết được chữ. Mỗi visual_prompt PHẢI viết bằng TIẾNG ANH (không dùng tiếng Việt) và mô tả MỘT cảnh vật thể cụ thể, ẩn dụ trực quan, ví dụ: \"a tree growing from a stack of gold coins\", \"an hourglass with coins falling inside\", \"a person standing before a calm horizon at sunrise\". Tuyệt đối không biểu đồ, bảng, sơ đồ, biển báo, chữ hay số.");
             }
             let target = match job.scene_id.as_deref() {
                 Some(id) => Some(store.scene(id).await?),
@@ -222,7 +222,16 @@ Chỉ viết lại cảnh {} (giữ ý, viết hay hơn). Lời đọc hiện t�
                 tries += 1;
                 let text = app.providers.llm.complete(LlmRequest { system: "Bạn là biên kịch video. Chỉ trả về JSON.".into(), prompt: prompt.clone(), max_tokens: 4000 }).await?;
                 store.append_log(&job.id, &text).await?;
-                match parse_script(&text) {
+                let local = app.providers.mode == "local";
+                // the image model reads English only: Vietnamese visual prompts are rejected so the script is asked again
+                let parsed = parse_script(&text).and_then(|s| {
+                    if local && s.scenes.iter().any(|c| c.visual_prompt.chars().any(|ch| ch.is_alphabetic() && !ch.is_ascii())) {
+                        Err(vidforge_providers::Error::Msg("visual_prompt phải bằng tiếng Anh".into()))
+                    } else {
+                        Ok(s)
+                    }
+                });
+                match parsed {
                     Ok(s) => break s,
                     Err(e) if tries < 3 => store.append_log(&job.id, &format!("lần {tries} sai ({e}), thử lại")).await?,
                     Err(e) => return Err(e.into()),

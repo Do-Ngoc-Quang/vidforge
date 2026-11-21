@@ -41,7 +41,7 @@ fn providers_check(app: S<'_>) -> Value {
     // local mode: are the tools where the config says
     let local = app.providers.local.as_ref().map(|c| {
         let found = |p: &Path| p.exists() || on_path(&p.to_string_lossy());
-        json!({ "ollama_ok": found(&c.ollama_exe), "model": c.llm_model, "tts_ok": c.tts_python.exists(), "ollama": c.ollama_exe, "tts_python": c.tts_python })
+        json!({ "ollama_ok": found(&c.ollama_exe), "model": c.llm_model, "tts_ok": c.tts_python.exists(), "sd_ok": c.sd_exe.exists() && c.sd_model.exists(), "sd": c.sd_exe, "ollama": c.ollama_exe, "tts_python": c.tts_python })
     });
     json!({
         "mode": mode,
@@ -565,6 +565,13 @@ async fn job_clear(app: S<'_>, project_id: String) -> R<u64> {
 }
 
 #[tauri::command]
+async fn job_clear_failed(app: S<'_>, project_id: String) -> R<u64> {
+    let n = app.store.clear_failed_jobs(&project_id).await?;
+    app.project_changed(&project_id, "jobs");
+    Ok(n)
+}
+
+#[tauri::command]
 async fn timeline_apply(app: S<'_>, project_id: String, op: timeline::TimelineOp) -> R<()> {
     timeline::apply(&app.store, &project_id, op).await?;
     app.project_changed(&project_id, "timeline");
@@ -645,7 +652,7 @@ pub fn run() {
             workspace_add_reference, voice_test, library_list, library_import, library_delete, library_use, scene_reorder, scene_rewrite,
             script_generate, scene_add, scene_update, scene_delete, voice_generate, voice_generate_all,
             shot_estimate, shot_generate, shots_generate_all, asset_import, asset_waveform,
-            job_list, job_cancel, job_retry, job_clear, timeline_build, timeline_sync, timeline_apply, timeline_undo, timeline_redo, export_start,
+            job_list, job_cancel, job_retry, job_clear, job_clear_failed, timeline_build, timeline_sync, timeline_apply, timeline_undo, timeline_redo, export_start,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

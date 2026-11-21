@@ -110,7 +110,9 @@ export function JobsPanel({ jobs, scenes, run }: { jobs: Job[]; scenes: Scene[];
           {j.status === 'running' && <div className="bar"><div style={{ width: `${(j.progress ?? 0) * 100}%` }} /></div>}
         </div>
       ))}
-      {failed.length > 0 && <h5>Lỗi · {failed.length}</h5>}
+      {failed.length > 0 && (
+        <div className="row"><h5 className="grow">Lỗi · {failed.length}</h5><button className="link-btn small" onClick={() => run('job_clear_failed', { projectId: jobs[0].project_id })}>Xóa</button></div>
+      )}
       {failed.map((j) => (
         <div key={j.id} className="jp-item bad">
           <div>{KIND[j.kind] ?? j.kind}{no(j.scene_id)} <span className="muted small">lần {j.attempts}</span></div>

@@ -5,11 +5,11 @@ import { call, errText, fileUrl, when, wsColor, type Card, type Project, type Wo
 import { Board, Home } from './Board'
 import ProjectView from './Project'
 
-type Local = { ollama_ok: boolean; model: string; tts_ok: boolean; ollama: string; tts_python: string }
+type Local = { ollama_ok: boolean; model: string; tts_ok: boolean; sd_ok: boolean; sd: string; ollama: string; tts_python: string }
 type Info = { local: Local | null; mode: string; warning: string | null; data_dir: string; ffmpeg: boolean; ffprobe: boolean; higgsfield_cli: boolean; elevenlabs_key: string; anthropic_key: string; providers: string[] }
 
 /** The checks shown in the provider card: tools that must exist for the current mode. */
-const checks = (i: Info) => [i.ffmpeg, i.ffprobe, ...(i.local ? [i.local.ollama_ok, i.local.tts_ok] : [i.higgsfield_cli])]
+const checks = (i: Info) => [i.ffmpeg, i.ffprobe, ...(i.local ? [i.local.ollama_ok, i.local.tts_ok, i.local.sd_ok] : [i.higgsfield_cli])]
 
 export default function App() {
   const [info, setInfo] = useState<Info | null>(null)
@@ -134,7 +134,7 @@ export default function App() {
                 <>
                   <li className={info.local.ollama_ok ? 'ok' : 'bad'} title={info.local.ollama}>Ollama ({info.local.model}) {info.local.ollama_ok ? 'có' : 'thiếu'}</li>
                   <li className={info.local.tts_ok ? 'ok' : 'bad'} title={info.local.tts_python}>VieNeu-TTS {info.local.tts_ok ? 'có' : 'thiếu'}</li>
-                  <li className="muted">Hình: bản giả lập (chưa có bộ sinh hình local)</li>
+                  <li className={info.local.sd_ok ? 'ok' : 'bad'} title={info.local.sd}>Stable Diffusion (hình) {info.local.sd_ok ? 'có' : 'thiếu'}</li>
                 </>
               ) : (
                 <>
@@ -149,7 +149,7 @@ export default function App() {
             </ul>
           </details>
         )}
-        {info && <div className="muted small provider-note">{info.mode === 'demo' ? 'Đang chạy mock · không gọi dịch vụ thật' : info.mode === 'local' ? 'Chữ và giọng chạy local · hình còn là mock' : info.mode}</div>}
+        {info && <div className="muted small provider-note">{info.mode === 'demo' ? 'Đang chạy mock · không gọi dịch vụ thật' : info.mode === 'local' ? 'Chữ, giọng và hình chạy local · không tốn phí' : info.mode}</div>}
         {error && <div className="error" onClick={() => setError('')}>{error}</div>}
       </aside>
       <main className="main">

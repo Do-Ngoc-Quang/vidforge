@@ -351,10 +351,14 @@ impl StillsInner {
     }
 
     async fn render(&self, id: &str, req: &VideoRequest) -> Result<PathBuf> {
+        let prompt = image_prompt(&req.prompt);
+        if prompt.is_empty() {
+            return Err(Error::Msg("mô tả hình ảnh phải viết bằng tiếng Anh (mô hình ảnh không đọc được tiếng Việt)".into()));
+        }
         self.ensure().await?;
         let png = {
             let _one = self.one_at_a_time.lock().await;
-            let body = json!({ "prompt": image_prompt(&req.prompt), "size": image_size(&req.aspect_ratio), "n": 1, "response_format": "b64_json", "output_format": "png" });
+            let body = json!({ "prompt": prompt, "size": image_size(&req.aspect_ratio), "n": 1, "response_format": "b64_json", "output_format": "png" });
             let r = self.http.post(format!("{}/v1/images/generations", self.cfg.sd_url)).json(&body).send().await.map_err(|e| Error::Msg(format!("sd-server: {e}")))?;
             let status = r.status();
             let v: Value = r.json().await.map_err(|e| Error::Msg(format!("sd-server trả về không đọc được: {e}")))?;
