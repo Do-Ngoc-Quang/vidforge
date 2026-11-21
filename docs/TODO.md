@@ -1,4 +1,4 @@
-# Việc cần làm (chưa code)
+# Việc cần làm
 
 Hệ điều hành: **Windows 11** (bước 1 trong "Việc cần kiểm tra khi bắt đầu" đã xác định).
 
@@ -19,10 +19,10 @@ Hệ điều hành: **Windows 11** (bước 1 trong "Việc cần kiểm tra khi
 - [ ] Đối chiếu chính sách YouTube về nội dung AI
 
 ## C. Khung xương (M0)
-- [ ] `crates/core` (đã có Store + migration), `providers` và `engine` (đang là stub `add`)
-- [ ] `app/src-tauri`: `cargo tauri init`; `app/ui`: Vite + React + TS
+- [x] `crates/core`, `providers`, `engine`
+- [x] `app/src-tauri`: `cargo tauri init`; `app/ui`: Vite + React + TS
 - [x] 5 `workspaces/*/workspace.toml` (voice_id để trống)
-- [ ] Hàng đợi job, bộ nối `higgsfield_cli`, UI danh sách dự án + bảng job
+- [x] Hàng đợi job, UI danh sách dự án + bảng job (bộ nối `higgsfield_cli` thật: chờ chế độ live)
 
 ## D. Giai đoạn sau
 M1 giọng + Claude · M2 timeline/FFmpeg · M3 workspace đầu · M4 đủ 5 workspace (xem docs/design.md)
@@ -65,3 +65,13 @@ M1 giọng + Claude · M2 timeline/FFmpeg · M3 workspace đầu · M4 đủ 5 w
 - **Quyết định (21/11/2026): mock toàn bộ khi xây dựng.** Không gọi CLI Higgsfield, ElevenLabs, Anthropic thật; không dùng khóa thật. Chỉ viết `Mock*Provider` (Higgsfield, giọng, LLM), `VIDFORGE_PROVIDER_MODE=demo` cố định. Bộ nối live (`higgsfield_cli`, elevenlabs, anthropic) làm sau, khi người dùng cho phép. FFmpeg vẫn dùng thật (cục bộ, không tốn tiền).
 - Việc chờ khóa/credit thật (không chặn build): kiểm `--idempotency-key`, `model_id` tiếng Việt + chọn giọng, chạy `shot01` thật, đo mã thoát, thử H.264 trên webview (làm được ngay khi có vỏ Tauri).
 - Bước tiếp theo: M0 (`cargo tauri init` trong app/src-tauri, Vite+React trong app/ui, hàng đợi job, `Mock*Provider`).
+
+## J. Đã xây (21/11/2026, chế độ demo)
+Chạy: `cd app/src-tauri && cargo tauri dev`. Test: `cargo test --workspace` (cần ffmpeg trên PATH).
+- **core:** Store đủ CRUD (dự án, cảnh, tài sản có version, track, clip, job), undo/redo bằng ảnh chụp toàn timeline trong `edits`, đọc `workspace.toml` + mẫu `prompts/explainer.md`. Migration `0002_app.sql` thêm topic, outline, checklist, ready, log của job.
+- **providers:** trait theo design.md + `MockVideoProvider` (job "từ xa" lưu ra tệp nên sống qua lần tắt app, cùng idempotency key thì cùng job, prompt chứa `BLOCKED` mô phỏng bị chặn nội dung), `MockVoiceProvider`, `MockLlmProvider`, `estimate_credits`. `VIDFORGE_PROVIDER_MODE=live` hiện vẫn chạy demo, kèm cảnh báo.
+- **engine:** ffprobe, proxy 540p, dạng sóng, xuất `-/filter_complex` (trim/scale/pad hoặc cover+zoom, eq màu, tpad, drawtext đọc từ tệp, atrim/volume/afade/adelay/amix), tiến độ từ `-progress pipe:1`.
+- **app:** runner giới hạn 2 job mỗi nhà cung cấp; hủy = abort và kill ffmpeg; khi mở lại: video có remote_id thì poll tiếp, proxy/export thì chạy lại, còn lại chuyển failed. Sau mỗi video tự xếp job proxy. Các lệnh IPC như design.md, thêm `shot_estimate`, `asset_import`, `asset_waveform`, `timeline_build`.
+- **UI:** 5 tab theo 8 bước (kịch bản và sửa cảnh; giọng và cảnh có version cùng xác nhận chi phí trước khi chạy lô; timeline kéo thả, phát proxy, dạng sóng, inspector cắt/âm lượng/mờ/khung hình/màu/chữ, Ctrl+Z/Y; xuất 540p/1080p; checklist và nút "Sẵn sàng đăng"), bảng tác vụ (hủy, thử lại, nhật ký).
+- **Giới hạn đã biết:** clip hình chồng nhau bị đẩy nối tiếp, chưa có chuyển cảnh; chưa nhập ảnh tĩnh; FFmpeg lấy từ PATH, chưa đóng gói sidecar; CSP đang tắt (`csp: null`); dữ liệu nằm ở `%APPDATA%/com.vidforge.desktop/projects` (hoặc `VIDFORGE_DATA_DIR` nếu là đường dẫn tuyệt đối).
+- **Còn lại khi có khóa/credit:** bộ nối live `higgsfield_cli`, `elevenlabs`, `anthropic` (khóa lưu bằng `keyring`), cùng các mục kiểm chứng ở B và I.

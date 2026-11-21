@@ -1,0 +1,11 @@
+ALTER TABLE projects ADD COLUMN topic TEXT NOT NULL DEFAULT '';
+ALTER TABLE projects ADD COLUMN outline TEXT NOT NULL DEFAULT '';
+ALTER TABLE projects ADD COLUMN checklist_json TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE projects ADD COLUMN ready INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE jobs ADD COLUMN log TEXT NOT NULL DEFAULT '';
+CREATE INDEX jobs_status ON jobs(status);
+CREATE INDEX jobs_project ON jobs(project_id);
+CREATE INDEX assets_project ON assets(project_id, scene_id, kind);
+CREATE INDEX tracks_project ON tracks(project_id);
+CREATE INDEX clips_track ON clips(track_id);
+CREATE INDEX edits_project ON edits(project_id);

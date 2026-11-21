@@ -1,0 +1,454 @@
+mod pipeline;
+mod timeline;
+
+use pipeline::{err, App, AppError, R};
+use serde::Serialize;
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use tauri::{Emitter, Manager, State};
+use vidforge_core::{workspace, Asset, Clip, Job, Project, Scene, Store, Track};
+use vidforge_providers::{estimate_credits, VideoMode, VideoRequest};
+
+type S<'a> = State<'a, Arc<App>>;
+
+#[derive(Serialize)]
+struct Bundle {
+    project: Project,
+    checklist_items: Vec<String>,
+    scenes: Vec<Scene>,
+    assets: Vec<Asset>,
+    tracks: Vec<Track>,
+    clips: Vec<Clip>,
+    jobs: Vec<Job>,
+}
+
+fn on_path(bin: &str) -> bool {
+    let finder = if cfg!(windows) { "where" } else { "which" };
+    std::process::Command::new(finder).arg(bin).output().map(|o| o.status.success()).unwrap_or(false)
+}
+
+#[tauri::command]
+fn providers_check(app: S<'_>) -> Value {
+    let key = |k: &str| match std::env::var(k) {
+        Ok(v) if v.starts_with("demo-") => "demo",
+        Ok(v) if !v.is_empty() => "set",
+        _ => "missing",
+    };
+    json!({
+        "mode": app.providers.mode,
+        "warning": app.providers.warning,
+        "data_dir": app.data_dir,
+        "ffmpeg": on_path(&vidforge_engine::ffmpeg_bin()),
+        "ffprobe": on_path(&vidforge_engine::ffprobe_bin()),
+        // only checks the binary exists; demo mode never calls it
+        "higgsfield_cli": on_path("higgsfield"),
+        "elevenlabs_key": key("ELEVENLABS_API_KEY"),
+        "anthropic_key": key("ANTHROPIC_API_KEY"),
+        "providers": [app.providers.llm.name(), app.providers.voice.name(), app.providers.video.name()],
+    })
+}
+
+#[tauri::command]
+fn workspace_list(app: S<'_>) -> Vec<workspace::WorkspaceCfg> {
+    app.workspaces.clone()
+}
+
+#[tauri::command]
+async fn project_list(app: S<'_>) -> R<Vec<Project>> {
+    Ok(app.store.projects().await?)
+}
+
+#[tauri::command]
+async fn project_create(app: S<'_>, workspace: String, title: String, topic: String, aspect_ratio: Option<String>) -> R<Project> {
+    let ws = app.workspace(&workspace)?;
+    if title.trim().is_empty() {
+        return err("cần tên dự án");
+    }
+    let aspect = aspect_ratio.unwrap_or_else(|| ws.aspect_ratio.clone());
+    if !["16:9", "9:16"].contains(&aspect.as_str()) {
+        return err("tỷ lệ chỉ nhận 16:9 hoặc 9:16");
+    }
+    let p = app.store.create_project(&ws.slug, title.trim(), topic.trim(), &aspect, ws.checklist.items.len()).await?;
+    app.media(&p.id)?;
+    Ok(p)
+}
+
+#[tauri::command]
+async fn project_open(app: S<'_>, id: String) -> R<Bundle> {
+    let s = &app.store;
+    let project = s.project(&id).await?;
+    let checklist_items = app.workspace(&project.workspace_id).map(|w| w.checklist.items.clone()).unwrap_or_default();
+    Ok(Bundle {
+        checklist_items,
+        scenes: s.scenes(&id).await?,
+        assets: s.assets(&id).await?,
+        tracks: s.tracks(&id).await?,
+        clips: s.clips(&id).await?,
+        jobs: s.jobs(Some(&id)).await?,
+        project,
+    })
+}
+
+#[tauri::command]
+async fn project_update(app: S<'_>, project: Project) -> R<()> {
+    let ws = app.workspace(&project.workspace_id)?;
+    let ticks: Vec<bool> = serde_json::from_str(&project.checklist_json)?;
+    if ticks.len() != ws.checklist.items.len() {
+        return err("danh sách kiểm tra không khớp không gian");
+    }
+    if project.ready && !ticks.iter().all(|t| *t) {
+        return err("phải tick hết danh sách kiểm tra trước khi đánh dấu sẵn sàng đăng");
+    }
+    if !["16:9", "9:16"].contains(&project.aspect_ratio.as_str()) {
+        return err("tỷ lệ chỉ nhận 16:9 hoặc 9:16");
+    }
+    app.store.update_project(&project).await?;
+    app.project_changed(&project.id, "project");
+    Ok(())
+}
+
+#[tauri::command]
+async fn script_generate(app: S<'_>, project_id: String) -> R<Job> {
+    let p = app.store.project(&project_id).await?;
+    if p.topic.trim().is_empty() {
+        return err("nhập chủ đề trước");
+    }
+    app.enqueue(&project_id, None, "script", json!({ "topic": p.topic })).await
+}
+
+#[tauri::command]
+async fn scene_add(app: S<'_>, project_id: String) -> R<Scene> {
+    Ok(app.store.add_scene(&project_id).await?)
+}
+
+#[tauri::command]
+async fn scene_update(app: S<'_>, id: String, narration: String, visual_prompt: String) -> R<()> {
+    Ok(app.store.update_scene(&id, &narration, &visual_prompt).await?)
+}
+
+#[tauri::command]
+async fn scene_delete(app: S<'_>, id: String) -> R<()> {
+    Ok(app.store.delete_scene(&id).await?)
+}
+
+#[tauri::command]
+async fn voice_generate(app: S<'_>, scene_id: String) -> R<Job> {
+    let sc = app.store.scene(&scene_id).await?;
+    if sc.narration.trim().is_empty() {
+        return err(format!("cảnh {} chưa có lời đọc", sc.idx + 1));
+    }
+    app.enqueue(&sc.project_id, Some(&sc.id), "voice", json!({ "text": sc.narration })).await
+}
+
+#[tauri::command]
+async fn voice_generate_all(app: S<'_>, project_id: String) -> R<Vec<Job>> {
+    let mut out = Vec::new();
+    for sc in app.store.scenes(&project_id).await?.into_iter().filter(|s| !s.narration.trim().is_empty()) {
+        out.push(app.enqueue(&project_id, Some(&sc.id), "voice", json!({ "text": sc.narration })).await?);
+    }
+    Ok(out)
+}
+
+/// Seedance request for a scene: duration follows the voice (4–30 s), prompt adds the style bible.
+async fn video_request(app: &App, sc: &Scene, draft: bool, resolution: &str) -> R<VideoRequest> {
+    let p = app.store.project(&sc.project_id).await?;
+    let ws = app.workspace(&p.workspace_id)?;
+    let secs = sc.duration_ms.map(|ms| (ms + 999) / 1000).unwrap_or(5).clamp(4, 30) as u8;
+    let req = VideoRequest {
+        prompt: format!("{}. Style: {}. {}", sc.visual_prompt.trim(), ws.style.visual, ws.style.negative),
+        duration_s: if draft { 4 } else { secs },
+        resolution: resolution.into(),
+        aspect_ratio: p.aspect_ratio.clone(),
+        reference_images: vec![],
+        generate_audio: false,
+        mode: VideoMode::T2v,
+        draft,
+    };
+    req.validate()?;
+    Ok(req)
+}
+
+#[tauri::command]
+async fn shot_estimate(app: S<'_>, project_id: String, draft: bool, resolution: String) -> R<Value> {
+    let scenes = app.store.scenes(&project_id).await?;
+    let mut credits = 0.0;
+    for sc in scenes.iter().filter(|s| !s.visual_prompt.trim().is_empty()) {
+        credits += estimate_credits(&video_request(&app, sc, draft, &resolution).await?);
+    }
+    let count = scenes.iter().filter(|s| !s.visual_prompt.trim().is_empty()).count();
+    Ok(json!({ "count": count, "credits": credits, "note": "ước tính theo bảng giá generate cost đã ghi trong TODO, demo không trừ credit" }))
+}
+
+#[tauri::command]
+async fn shot_generate(app: S<'_>, scene_id: String, draft: bool, resolution: String) -> R<Job> {
+    let sc = app.store.scene(&scene_id).await?;
+    if sc.visual_prompt.trim().is_empty() {
+        return err(format!("cảnh {} chưa có mô tả hình ảnh", sc.idx + 1));
+    }
+    let req = video_request(&app, &sc, draft, &resolution).await?;
+    app.enqueue(&sc.project_id, Some(&sc.id), "video", serde_json::to_value(req)?).await
+}
+
+#[tauri::command]
+async fn shots_generate_all(app: S<'_>, project_id: String, draft: bool, resolution: String) -> R<Vec<Job>> {
+    let mut out = Vec::new();
+    for sc in app.store.scenes(&project_id).await?.into_iter().filter(|s| !s.visual_prompt.trim().is_empty()) {
+        let req = video_request(&app, &sc, draft, &resolution).await?;
+        out.push(app.enqueue(&project_id, Some(&sc.id), "video", serde_json::to_value(req)?).await?);
+    }
+    Ok(out)
+}
+
+/// Copy a user file (screen recording, music) into the project and probe it.
+#[tauri::command]
+async fn asset_import(app: S<'_>, project_id: String, path: String, kind: String) -> R<Asset> {
+    if !["video", "music"].contains(&kind.as_str()) {
+        return err("chỉ nhập được video hoặc nhạc");
+    }
+    let src = PathBuf::from(&path);
+    let probe = vidforge_engine::probe(&src).await.map_err(|e| AppError(format!("không đọc được tệp: {e}")))?;
+    if kind == "video" && !probe.has_video || kind == "music" && !probe.has_audio {
+        return err("tệp không có luồng phù hợp");
+    }
+    let name = src.file_name().ok_or(AppError("đường dẫn sai".into()))?.to_string_lossy().to_string();
+    let dst = app.media(&project_id)?.join(format!("import_{}_{name}", &uuid::Uuid::new_v4().to_string()[..8]));
+    std::fs::copy(&src, &dst)?;
+    let meta = json!({ "duration_ms": probe.duration_ms, "width": probe.width, "height": probe.height, "has_video": probe.has_video, "has_audio": probe.has_audio, "original": path });
+    let a = app.store.add_asset(&project_id, None, &kind, &dst.display().to_string(), Some(&meta.to_string())).await?;
+    if kind == "video" {
+        app.enqueue(&project_id, None, "proxy", json!({ "asset_id": a.id })).await?;
+    }
+    app.project_changed(&project_id, "assets");
+    Ok(a)
+}
+
+#[tauri::command]
+async fn asset_waveform(app: S<'_>, asset_id: String) -> R<Vec<f32>> {
+    let a = app.store.asset(&asset_id).await?;
+    Ok(vidforge_engine::waveform(Path::new(&a.path), 100).await?)
+}
+
+#[tauri::command]
+async fn job_list(app: S<'_>, project_id: Option<String>) -> R<Vec<Job>> {
+    Ok(app.store.jobs(project_id.as_deref()).await?)
+}
+
+#[tauri::command]
+async fn job_cancel(app: S<'_>, id: String) -> R<()> {
+    app.cancel(&id).await
+}
+
+#[tauri::command]
+async fn job_retry(app: S<'_>, id: String) -> R<()> {
+    app.store.retry_job(&id).await?;
+    app.emit_job(&id).await;
+    app.notify.notify_one();
+    Ok(())
+}
+
+#[tauri::command]
+async fn timeline_build(app: S<'_>, project_id: String, subtitles: bool) -> R<()> {
+    timeline::build(&app.store, &project_id, subtitles).await?;
+    app.project_changed(&project_id, "timeline");
+    Ok(())
+}
+
+#[tauri::command]
+async fn timeline_apply(app: S<'_>, project_id: String, op: timeline::TimelineOp) -> R<()> {
+    timeline::apply(&app.store, &project_id, op).await?;
+    app.project_changed(&project_id, "timeline");
+    Ok(())
+}
+
+#[tauri::command]
+async fn timeline_undo(app: S<'_>, project_id: String) -> R<bool> {
+    let done = app.store.undo_redo(&project_id, false).await?;
+    app.project_changed(&project_id, "timeline");
+    Ok(done)
+}
+
+#[tauri::command]
+async fn timeline_redo(app: S<'_>, project_id: String) -> R<bool> {
+    let done = app.store.undo_redo(&project_id, true).await?;
+    app.project_changed(&project_id, "timeline");
+    Ok(done)
+}
+
+#[tauri::command]
+async fn export_start(app: S<'_>, project_id: String, preview: bool) -> R<Job> {
+    app.enqueue(&project_id, None, "export", json!({ "preview": preview })).await
+}
+
+/// `VIDFORGE_WORKSPACES_DIR`, else the first `workspaces/` folder above the working dir or the exe.
+fn find_workspaces() -> Option<PathBuf> {
+    if let Ok(d) = std::env::var("VIDFORGE_WORKSPACES_DIR") {
+        return Some(PathBuf::from(d));
+    }
+    let starts = [std::env::current_dir().ok(), std::env::current_exe().ok()];
+    starts.into_iter().flatten().flat_map(|p| p.ancestors().map(Path::to_path_buf).collect::<Vec<_>>()).map(|p| p.join("workspaces")).find(|p| p.is_dir())
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .setup(|app| {
+            if cfg!(debug_assertions) {
+                app.handle().plugin(tauri_plugin_log::Builder::default().level(log::LevelFilter::Info).build())?;
+            }
+            // absolute VIDFORGE_DATA_DIR wins; a relative one would land inside src-tauri and retrigger dev rebuilds
+            let data_dir = std::env::var("VIDFORGE_DATA_DIR").ok().map(PathBuf::from).filter(|p| p.is_absolute())
+                .unwrap_or(app.path().app_data_dir()?.join("projects"));
+            std::fs::create_dir_all(&data_dir)?;
+            app.asset_protocol_scope().allow_directory(&data_dir, true)?;
+            let ws_dir = find_workspaces().ok_or("không tìm thấy thư mục workspaces/ (đặt VIDFORGE_WORKSPACES_DIR)")?;
+            let workspaces = workspace::load_all(&ws_dir)?;
+            let handle = app.handle().clone();
+            let state = tauri::async_runtime::block_on(async {
+                let store = Store::open(&data_dir.join("vidforge.db")).await?;
+                for w in &workspaces {
+                    store.sync_workspace(&w.slug, &w.name).await?;
+                }
+                let app = Arc::new(App {
+                    store,
+                    providers: vidforge_providers::from_env(&data_dir),
+                    data_dir,
+                    workspaces,
+                    running: Default::default(),
+                    notify: Default::default(),
+                    emit: Box::new(move |ev, payload| {
+                        let _ = handle.emit(ev, payload);
+                    }),
+                });
+                pipeline::recover(&app).await.map_err(|e| e.0)?;
+                Ok::<_, Box<dyn std::error::Error>>(app)
+            })?;
+            tauri::async_runtime::spawn(pipeline::run_loop(state.clone()));
+            app.manage(state);
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            providers_check, workspace_list, project_list, project_create, project_open, project_update,
+            script_generate, scene_add, scene_update, scene_delete, voice_generate, voice_generate_all,
+            shot_estimate, shot_generate, shots_generate_all, asset_import, asset_waveform,
+            job_list, job_cancel, job_retry, timeline_build, timeline_apply, timeline_undo, timeline_redo, export_start,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    //! End-to-end through the runner with mock providers and real ffmpeg.
+    use super::*;
+    use std::time::Duration;
+
+    async fn wait(app: &App, id: &str) -> Job {
+        for _ in 0..300 {
+            let j = app.store.job(id).await.unwrap();
+            if !["queued", "running"].contains(&j.status.as_str()) {
+                return j;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("job {id} timed out");
+    }
+
+    /// Wait until no job is pending, including jobs queued by other jobs (video -> proxy).
+    async fn wait_all(app: &App) {
+        loop {
+            let jobs = app.store.jobs(None).await.unwrap();
+            if jobs.iter().all(|j| !["queued", "running"].contains(&j.status.as_str())) {
+                for j in jobs {
+                    assert_eq!(j.status, "succeeded", "{} {:?}", j.kind, j.error);
+                }
+                return;
+            }
+            for j in jobs {
+                wait(app, &j.id).await;
+            }
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn topic_to_export() {
+        let data_dir = std::env::temp_dir().join("vidforge-app-test");
+        let _ = std::fs::remove_dir_all(&data_dir);
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let workspaces = workspace::load_all(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../workspaces")).unwrap();
+        let store = Store::open(&data_dir.join("t.db")).await.unwrap();
+        for w in &workspaces {
+            store.sync_workspace(&w.slug, &w.name).await.unwrap();
+        }
+        let mut providers = vidforge_providers::from_env(&data_dir);
+        providers.video = Arc::new(vidforge_providers::MockVideoProvider { dir: data_dir.join("mock-remote"), seconds_per_job: 0.5 });
+        let app = Arc::new(App { store, providers, data_dir, workspaces, running: Default::default(), notify: Default::default(), emit: Box::new(|_, _| {}) });
+        tokio::spawn(pipeline::run_loop(app.clone()));
+
+        let p = app.store.create_project("science-history", "Kim tự tháp", "Kim tự tháp Giza", "9:16", 3).await.unwrap();
+        let j = app.enqueue(&p.id, None, "script", json!({})).await.unwrap();
+        wait_all(&app).await;
+        let scenes = app.store.scenes(&p.id).await.unwrap();
+        assert_eq!(scenes.len(), 5);
+        let _ = j;
+
+        for sc in scenes.iter().take(2) {
+            app.enqueue(&p.id, Some(&sc.id), "voice", json!({})).await.unwrap();
+        }
+        wait_all(&app).await;
+        for sc in app.store.scenes(&p.id).await.unwrap().iter().take(2) {
+            assert!(sc.duration_ms.unwrap() >= 2000);
+            let req = video_request(&app, sc, false, "720p").await.unwrap();
+            app.enqueue(&p.id, Some(&sc.id), "video", serde_json::to_value(req).unwrap()).await.unwrap();
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        wait_all(&app).await; // also waits for the proxy jobs queued by video jobs
+        let assets = app.store.assets(&p.id).await.unwrap();
+        assert_eq!(assets.iter().filter(|a| a.kind == "proxy").count(), 2);
+
+        timeline::build(&app.store, &p.id, true).await.unwrap();
+        let clips = app.store.clips(&p.id).await.unwrap();
+        assert_eq!(clips.len(), 2 + 2 + 5); // 2 shots, 2 voices, 5 subtitles
+        let j = app.enqueue(&p.id, None, "export", json!({ "preview": true })).await.unwrap();
+        let j = wait(&app, &j.id).await;
+        assert_eq!(j.status, "succeeded", "{:?}", j.error);
+        let out = app.store.assets(&p.id).await.unwrap().into_iter().find(|a| a.kind == "export").unwrap();
+        let probe = vidforge_engine::probe(Path::new(&out.path)).await.unwrap();
+        assert_eq!(probe.height, Some(960));
+
+        // blocked content fails without retry; cancel stops a running job
+        let mut req = video_request(&app, &scenes[2], true, "480p").await.unwrap();
+        req.prompt = "BLOCKED".into();
+        let b = app.enqueue(&p.id, Some(&scenes[2].id), "video", serde_json::to_value(&req).unwrap()).await.unwrap();
+        assert_eq!(wait(&app, &b.id).await.status, "failed");
+        req.prompt = "slow".into();
+        let c = app.enqueue(&p.id, Some(&scenes[2].id), "video", serde_json::to_value(&req).unwrap()).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        app.cancel(&c.id).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        assert_eq!(app.store.job(&c.id).await.unwrap().status, "canceled");
+    }
+
+    #[tokio::test]
+    async fn recover_does_not_resubmit() {
+        let store = Store::memory().await.unwrap();
+        store.sync_workspace("w", "W").await.unwrap();
+        let p = store.create_project("w", "T", "", "16:9", 0).await.unwrap();
+        let with_remote = store.enqueue(&p.id, None, "video", "mock_video", "{}").await.unwrap();
+        let without = store.enqueue(&p.id, None, "video", "mock_video", "{}").await.unwrap();
+        let export = store.enqueue(&p.id, None, "export", "ffmpeg", "{}").await.unwrap();
+        for j in [&with_remote, &without, &export] {
+            store.start_job(&j.id).await.unwrap();
+        }
+        store.set_remote_id(&with_remote.id, "mock-x").await.unwrap();
+        let dir = std::env::temp_dir();
+        let app = App { store, providers: vidforge_providers::from_env(&dir), data_dir: dir, workspaces: vec![], running: Default::default(), notify: Default::default(), emit: Box::new(|_, _| {}) };
+        pipeline::recover(&app).await.unwrap();
+        let st = |id: String| { let s = &app.store; async move { s.job(&id).await.unwrap() } };
+        let a = st(with_remote.id.clone()).await;
+        assert_eq!((a.status.as_str(), a.remote_id.as_deref(), a.idempotency_key == with_remote.idempotency_key), ("queued", Some("mock-x"), true));
+        assert_eq!(st(without.id.clone()).await.status, "failed");
+        assert_eq!(st(export.id.clone()).await.status, "queued");
+    }
+}

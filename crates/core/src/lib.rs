@@ -1,6 +1,9 @@
-﻿//! Project store and job queue (SQLite). No Tauri dependency.
-use sqlx::{sqlite::SqliteConnectOptions, SqlitePool};
-use std::path::Path;
+﻿//! Project store, job queue and workspace config (SQLite). No Tauri dependency.
+use serde::{Deserialize, Serialize};
+use sqlx::{sqlite::SqliteConnectOptions, FromRow, SqlitePool};
+use std::path::{Path, PathBuf};
+
+pub mod workspace;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -8,8 +11,97 @@ pub enum Error {
     Db(#[from] sqlx::Error),
     #[error(transparent)]
     Migrate(#[from] sqlx::migrate::MigrateError),
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+    #[error("workspace.toml: {0}")]
+    Toml(#[from] toml::de::Error),
+    #[error("{0}")]
+    Msg(String),
 }
 pub type Result<T> = std::result::Result<T, Error>;
+
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+pub struct Project {
+    pub id: String,
+    pub workspace_id: String,
+    pub title: String,
+    pub aspect_ratio: String,
+    pub topic: String,
+    pub outline: String,
+    pub checklist_json: String,
+    pub ready: bool,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+pub struct Scene {
+    pub id: String,
+    pub project_id: String,
+    pub idx: i64,
+    pub narration: String,
+    pub visual_prompt: String,
+    pub duration_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+pub struct Asset {
+    pub id: String,
+    pub project_id: String,
+    pub scene_id: Option<String>,
+    pub kind: String,
+    pub version: i64,
+    pub path: String,
+    pub meta_json: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+pub struct Track {
+    pub id: String,
+    pub project_id: String,
+    pub kind: String,
+    pub idx: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, FromRow)]
+pub struct Clip {
+    pub id: String,
+    pub track_id: String,
+    pub asset_id: Option<String>,
+    pub start_ms: i64,
+    pub in_ms: i64,
+    pub out_ms: Option<i64>,
+    pub volume: f64,
+    pub transform_json: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+pub struct Job {
+    pub id: String,
+    pub project_id: String,
+    pub scene_id: Option<String>,
+    pub kind: String,
+    pub provider: String,
+    pub status: String,
+    pub progress: Option<f64>,
+    pub request_json: String,
+    pub result_json: Option<String>,
+    pub error: Option<String>,
+    pub idempotency_key: String,
+    pub remote_id: Option<String>,
+    pub attempts: i64,
+    pub log: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+fn uid() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
+
+/// Default tracks of a new project: video, voice, music, text.
+pub const DEFAULT_TRACKS: [(&str, i64); 4] = [("video", 0), ("audio", 1), ("audio", 2), ("text", 3)];
 
 #[derive(Clone)]
 pub struct Store {
@@ -36,35 +128,338 @@ impl Store {
         Ok(Self { pool })
     }
 
-    /// Queue a job. Caller supplies the idempotency key so a resend after a crash reuses it.
-    pub async fn enqueue(&self, project_id: &str, scene_id: Option<&str>, kind: &str, provider: &str, request_json: &str) -> Result<String> {
-        let id = uuid::Uuid::new_v4().to_string();
+    // ---- workspaces / projects ----
+
+    /// Upsert a workspace row; the id is the slug.
+    pub async fn sync_workspace(&self, slug: &str, name: &str) -> Result<()> {
+        sqlx::query("INSERT INTO workspaces (id, slug, name) VALUES (?1, ?1, ?2) ON CONFLICT(id) DO UPDATE SET name = excluded.name")
+            .bind(slug).bind(name).execute(&self.pool).await?;
+        Ok(())
+    }
+
+    pub async fn create_project(&self, workspace_id: &str, title: &str, topic: &str, aspect_ratio: &str, checklist_len: usize) -> Result<Project> {
+        let id = uid();
+        let checklist = serde_json::to_string(&vec![false; checklist_len]).unwrap();
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("INSERT INTO projects (id, workspace_id, title, aspect_ratio, topic, checklist_json, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, datetime('now'), datetime('now'))")
+            .bind(&id).bind(workspace_id).bind(title).bind(aspect_ratio).bind(topic).bind(checklist)
+            .execute(&mut *tx).await?;
+        for (kind, idx) in DEFAULT_TRACKS {
+            sqlx::query("INSERT INTO tracks (id, project_id, kind, idx) VALUES (?1, ?2, ?3, ?4)")
+                .bind(uid()).bind(&id).bind(kind).bind(idx).execute(&mut *tx).await?;
+        }
+        tx.commit().await?;
+        self.project(&id).await
+    }
+
+    pub async fn projects(&self) -> Result<Vec<Project>> {
+        Ok(sqlx::query_as("SELECT * FROM projects ORDER BY updated_at DESC").fetch_all(&self.pool).await?)
+    }
+
+    pub async fn project(&self, id: &str) -> Result<Project> {
+        sqlx::query_as("SELECT * FROM projects WHERE id = ?1").bind(id).fetch_optional(&self.pool).await?
+            .ok_or_else(|| Error::Msg(format!("không có dự án {id}")))
+    }
+
+    pub async fn update_project(&self, p: &Project) -> Result<()> {
+        sqlx::query("UPDATE projects SET title = ?2, aspect_ratio = ?3, topic = ?4, outline = ?5, checklist_json = ?6, ready = ?7, updated_at = datetime('now') WHERE id = ?1")
+            .bind(&p.id).bind(&p.title).bind(&p.aspect_ratio).bind(&p.topic).bind(&p.outline).bind(&p.checklist_json).bind(p.ready)
+            .execute(&self.pool).await?;
+        Ok(())
+    }
+
+    // ---- scenes ----
+
+    pub async fn scenes(&self, project_id: &str) -> Result<Vec<Scene>> {
+        Ok(sqlx::query_as("SELECT * FROM scenes WHERE project_id = ?1 ORDER BY idx").bind(project_id).fetch_all(&self.pool).await?)
+    }
+
+    pub async fn scene(&self, id: &str) -> Result<Scene> {
+        sqlx::query_as("SELECT * FROM scenes WHERE id = ?1").bind(id).fetch_optional(&self.pool).await?
+            .ok_or_else(|| Error::Msg(format!("không có cảnh {id}")))
+    }
+
+    /// Replace the script: old scenes are removed; their assets and jobs are kept but detached.
+    pub async fn replace_scenes(&self, project_id: &str, scenes: &[(String, String)]) -> Result<()> {
+        let mut tx = self.pool.begin().await?;
+        for sql in ["UPDATE assets SET scene_id = NULL WHERE project_id = ?1", "UPDATE jobs SET scene_id = NULL WHERE project_id = ?1"] {
+            sqlx::query(sql).bind(project_id).execute(&mut *tx).await?;
+        }
+        sqlx::query("DELETE FROM scenes WHERE project_id = ?1").bind(project_id).execute(&mut *tx).await?;
+        for (i, (narration, prompt)) in scenes.iter().enumerate() {
+            sqlx::query("INSERT INTO scenes (id, project_id, idx, narration, visual_prompt) VALUES (?1, ?2, ?3, ?4, ?5)")
+                .bind(uid()).bind(project_id).bind(i as i64).bind(narration).bind(prompt).execute(&mut *tx).await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub async fn add_scene(&self, project_id: &str) -> Result<Scene> {
+        let id = uid();
+        sqlx::query("INSERT INTO scenes (id, project_id, idx, narration, visual_prompt) VALUES (?1, ?2, (SELECT COALESCE(MAX(idx), -1) + 1 FROM scenes WHERE project_id = ?2), '', '')")
+            .bind(&id).bind(project_id).execute(&self.pool).await?;
+        self.scene(&id).await
+    }
+
+    pub async fn update_scene(&self, id: &str, narration: &str, visual_prompt: &str) -> Result<()> {
+        sqlx::query("UPDATE scenes SET narration = ?2, visual_prompt = ?3 WHERE id = ?1")
+            .bind(id).bind(narration).bind(visual_prompt).execute(&self.pool).await?;
+        Ok(())
+    }
+
+    pub async fn set_scene_duration(&self, id: &str, duration_ms: i64) -> Result<()> {
+        sqlx::query("UPDATE scenes SET duration_ms = ?2 WHERE id = ?1").bind(id).bind(duration_ms).execute(&self.pool).await?;
+        Ok(())
+    }
+
+    pub async fn delete_scene(&self, id: &str) -> Result<()> {
+        let mut tx = self.pool.begin().await?;
+        for sql in ["UPDATE assets SET scene_id = NULL WHERE scene_id = ?1", "UPDATE jobs SET scene_id = NULL WHERE scene_id = ?1"] {
+            sqlx::query(sql).bind(id).execute(&mut *tx).await?;
+        }
+        sqlx::query("DELETE FROM scenes WHERE id = ?1").bind(id).execute(&mut *tx).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    // ---- assets ----
+
+    /// Add an asset; `version` is one more than the latest of the same scene and kind, old versions stay.
+    pub async fn add_asset(&self, project_id: &str, scene_id: Option<&str>, kind: &str, path: &str, meta_json: Option<&str>) -> Result<Asset> {
+        let id = uid();
+        sqlx::query(
+            "INSERT INTO assets (id, project_id, scene_id, kind, version, path, meta_json, created_at)
+             VALUES (?1, ?2, ?3, ?4, (SELECT COALESCE(MAX(version), 0) + 1 FROM assets WHERE project_id = ?2 AND scene_id IS ?3 AND kind = ?4), ?5, ?6, datetime('now'))",
+        )
+        .bind(&id).bind(project_id).bind(scene_id).bind(kind).bind(path).bind(meta_json)
+        .execute(&self.pool).await?;
+        self.asset(&id).await
+    }
+
+    /// Next version number for a scene's asset kind (used to name files before the asset row exists).
+    pub async fn next_version(&self, project_id: &str, scene_id: Option<&str>, kind: &str) -> Result<i64> {
+        let (v,): (i64,) = sqlx::query_as("SELECT COALESCE(MAX(version), 0) + 1 FROM assets WHERE project_id = ?1 AND scene_id IS ?2 AND kind = ?3")
+            .bind(project_id).bind(scene_id).bind(kind).fetch_one(&self.pool).await?;
+        Ok(v)
+    }
+
+    pub async fn assets(&self, project_id: &str) -> Result<Vec<Asset>> {
+        Ok(sqlx::query_as("SELECT * FROM assets WHERE project_id = ?1 ORDER BY created_at, version").bind(project_id).fetch_all(&self.pool).await?)
+    }
+
+    pub async fn asset(&self, id: &str) -> Result<Asset> {
+        sqlx::query_as("SELECT * FROM assets WHERE id = ?1").bind(id).fetch_optional(&self.pool).await?
+            .ok_or_else(|| Error::Msg(format!("không có tài sản {id}")))
+    }
+
+    // ---- timeline ----
+
+    pub async fn tracks(&self, project_id: &str) -> Result<Vec<Track>> {
+        Ok(sqlx::query_as("SELECT * FROM tracks WHERE project_id = ?1 ORDER BY idx").bind(project_id).fetch_all(&self.pool).await?)
+    }
+
+    pub async fn clips(&self, project_id: &str) -> Result<Vec<Clip>> {
+        Ok(sqlx::query_as("SELECT c.* FROM clips c JOIN tracks t ON t.id = c.track_id WHERE t.project_id = ?1 ORDER BY t.idx, c.start_ms")
+            .bind(project_id).fetch_all(&self.pool).await?)
+    }
+
+    async fn write_clips(tx: &mut sqlx::SqliteConnection, project_id: &str, clips: &[Clip]) -> Result<()> {
+        sqlx::query("DELETE FROM clips WHERE track_id IN (SELECT id FROM tracks WHERE project_id = ?1)").bind(project_id).execute(&mut *tx).await?;
+        for c in clips {
+            let owned: Option<(String,)> = sqlx::query_as("SELECT id FROM tracks WHERE id = ?1 AND project_id = ?2").bind(&c.track_id).bind(project_id).fetch_optional(&mut *tx).await?;
+            if owned.is_none() {
+                return Err(Error::Msg(format!("track {} không thuộc dự án", c.track_id)));
+            }
+            sqlx::query("INSERT INTO clips (id, track_id, asset_id, start_ms, in_ms, out_ms, volume, transform_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)")
+                .bind(&c.id).bind(&c.track_id).bind(&c.asset_id).bind(c.start_ms.max(0)).bind(c.in_ms.max(0)).bind(c.out_ms).bind(c.volume).bind(&c.transform_json)
+                .execute(&mut *tx).await?;
+        }
+        Ok(())
+    }
+
+    /// Replace the project's clips with `after` and record the change in `edits` for undo.
+    /// Edits are whole-timeline snapshots: simple and always invertible.
+    pub async fn apply_edit(&self, project_id: &str, after: Vec<Clip>) -> Result<()> {
+        let before = self.clips(project_id).await?;
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("DELETE FROM edits WHERE project_id = ?1 AND undone = 1").bind(project_id).execute(&mut *tx).await?;
+        Self::write_clips(&mut tx, project_id, &after).await?;
+        sqlx::query("INSERT INTO edits (project_id, op_json, inverse_json) VALUES (?1, ?2, ?3)")
+            .bind(project_id).bind(serde_json::to_string(&after).unwrap()).bind(serde_json::to_string(&before).unwrap())
+            .execute(&mut *tx).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Undo (`redo = false`) or redo the latest edit. Returns false when there is nothing to do.
+    pub async fn undo_redo(&self, project_id: &str, redo: bool) -> Result<bool> {
+        let sql = if redo {
+            "SELECT id, op_json FROM edits WHERE project_id = ?1 AND undone = 1 ORDER BY id ASC LIMIT 1"
+        } else {
+            "SELECT id, inverse_json FROM edits WHERE project_id = ?1 AND undone = 0 ORDER BY id DESC LIMIT 1"
+        };
+        let Some((id, json)): Option<(i64, String)> = sqlx::query_as(sql).bind(project_id).fetch_optional(&self.pool).await? else {
+            return Ok(false);
+        };
+        let clips: Vec<Clip> = serde_json::from_str(&json).map_err(|e| Error::Msg(e.to_string()))?;
+        let mut tx = self.pool.begin().await?;
+        Self::write_clips(&mut tx, project_id, &clips).await?;
+        sqlx::query("UPDATE edits SET undone = ?2 WHERE id = ?1").bind(id).bind(!redo).execute(&mut *tx).await?;
+        tx.commit().await?;
+        Ok(true)
+    }
+
+    // ---- jobs ----
+
+    pub async fn enqueue(&self, project_id: &str, scene_id: Option<&str>, kind: &str, provider: &str, request_json: &str) -> Result<Job> {
+        let id = uid();
         sqlx::query(
             "INSERT INTO jobs (id, project_id, scene_id, kind, provider, status, request_json, idempotency_key, created_at, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, 'queued', ?6, ?7, datetime('now'), datetime('now'))",
         )
-        .bind(&id).bind(project_id).bind(scene_id).bind(kind).bind(provider).bind(request_json)
-        .bind(uuid::Uuid::new_v4().to_string())
+        .bind(&id).bind(project_id).bind(scene_id).bind(kind).bind(provider).bind(request_json).bind(uid())
         .execute(&self.pool).await?;
-        Ok(id)
+        self.job(&id).await
     }
 
-    /// Jobs left `running` by a previous session: poll them if `remote_id` is set, else resend or fail.
-    pub async fn interrupted(&self) -> Result<Vec<(String, Option<String>)>> {
-        Ok(sqlx::query_as("SELECT id, remote_id FROM jobs WHERE status = 'running'").fetch_all(&self.pool).await?)
+    pub async fn job(&self, id: &str) -> Result<Job> {
+        sqlx::query_as("SELECT * FROM jobs WHERE id = ?1").bind(id).fetch_optional(&self.pool).await?
+            .ok_or_else(|| Error::Msg(format!("không có tác vụ {id}")))
     }
+
+    pub async fn jobs(&self, project_id: Option<&str>) -> Result<Vec<Job>> {
+        Ok(sqlx::query_as("SELECT * FROM jobs WHERE ?1 IS NULL OR project_id = ?1 ORDER BY created_at DESC, rowid DESC LIMIT 200")
+            .bind(project_id).fetch_all(&self.pool).await?)
+    }
+
+    pub async fn queued(&self) -> Result<Vec<Job>> {
+        Ok(sqlx::query_as("SELECT * FROM jobs WHERE status = 'queued' ORDER BY created_at, rowid").fetch_all(&self.pool).await?)
+    }
+
+    /// queued -> running. Returns false if the job was no longer queued (e.g. canceled meanwhile).
+    pub async fn start_job(&self, id: &str) -> Result<bool> {
+        let r = sqlx::query("UPDATE jobs SET status = 'running', attempts = attempts + 1, updated_at = datetime('now') WHERE id = ?1 AND status = 'queued'")
+            .bind(id).execute(&self.pool).await?;
+        Ok(r.rows_affected() == 1)
+    }
+
+    pub async fn set_progress(&self, id: &str, progress: Option<f64>) -> Result<()> {
+        sqlx::query("UPDATE jobs SET progress = ?2, updated_at = datetime('now') WHERE id = ?1").bind(id).bind(progress).execute(&self.pool).await?;
+        Ok(())
+    }
+
+    pub async fn set_remote_id(&self, id: &str, remote_id: &str) -> Result<()> {
+        sqlx::query("UPDATE jobs SET remote_id = ?2, updated_at = datetime('now') WHERE id = ?1").bind(id).bind(remote_id).execute(&self.pool).await?;
+        Ok(())
+    }
+
+    pub async fn append_log(&self, id: &str, line: &str) -> Result<()> {
+        sqlx::query("UPDATE jobs SET log = log || ?2 || char(10) WHERE id = ?1").bind(id).bind(line).execute(&self.pool).await?;
+        Ok(())
+    }
+
+    /// Finish a running job. Only touches running jobs so a cancel is never overwritten.
+    pub async fn finish_job(&self, id: &str, status: &str, result_json: Option<&str>, error: Option<&str>) -> Result<()> {
+        sqlx::query("UPDATE jobs SET status = ?2, result_json = ?3, error = ?4, progress = CASE WHEN ?2 = 'succeeded' THEN 1.0 ELSE progress END, updated_at = datetime('now') WHERE id = ?1 AND status = 'running'")
+            .bind(id).bind(status).bind(result_json).bind(error).execute(&self.pool).await?;
+        Ok(())
+    }
+
+    /// queued/running -> canceled.
+    pub async fn cancel_job(&self, id: &str) -> Result<()> {
+        sqlx::query("UPDATE jobs SET status = 'canceled', updated_at = datetime('now') WHERE id = ?1 AND status IN ('queued', 'running')")
+            .bind(id).execute(&self.pool).await?;
+        Ok(())
+    }
+
+    /// failed/canceled -> queued with a fresh idempotency key (a new run, not a resend).
+    pub async fn retry_job(&self, id: &str) -> Result<()> {
+        let r = sqlx::query("UPDATE jobs SET status = 'queued', progress = NULL, error = NULL, result_json = NULL, remote_id = NULL, idempotency_key = ?2, updated_at = datetime('now') WHERE id = ?1 AND status IN ('failed', 'canceled')")
+            .bind(id).bind(uid()).execute(&self.pool).await?;
+        if r.rows_affected() == 0 {
+            return Err(Error::Msg("chỉ thử lại được tác vụ lỗi hoặc đã hủy".into()));
+        }
+        Ok(())
+    }
+
+    /// Put a job left `running` by a previous session back in the queue, keeping its remote_id and key.
+    pub async fn requeue(&self, id: &str) -> Result<()> {
+        sqlx::query("UPDATE jobs SET status = 'queued', updated_at = datetime('now') WHERE id = ?1 AND status = 'running'").bind(id).execute(&self.pool).await?;
+        Ok(())
+    }
+
+    /// Jobs left `running` by a previous session.
+    pub async fn interrupted(&self) -> Result<Vec<Job>> {
+        Ok(sqlx::query_as("SELECT * FROM jobs WHERE status = 'running'").fetch_all(&self.pool).await?)
+    }
+}
+
+/// Media folder of a project: `<data>/<project_id>/media`.
+pub fn media_dir(data_dir: &Path, project_id: &str) -> PathBuf {
+    data_dir.join(project_id).join("media")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn migrates_and_enqueues() {
+    async fn setup() -> (Store, Project) {
         let s = Store::memory().await.unwrap();
-        sqlx::query("INSERT INTO workspaces VALUES ('w','w','W')").execute(&s.pool).await.unwrap();
-        sqlx::query("INSERT INTO projects VALUES ('p','w','T','16:9','x','x')").execute(&s.pool).await.unwrap();
-        s.enqueue("p", None, "video", "higgsfield_cli", "{}").await.unwrap();
-        assert!(s.interrupted().await.unwrap().is_empty());
+        s.sync_workspace("w", "W").await.unwrap();
+        let p = s.create_project("w", "T", "chủ đề", "16:9", 3).await.unwrap();
+        (s, p)
+    }
+
+    #[tokio::test]
+    async fn job_lifecycle() {
+        let (s, p) = setup().await;
+        let j = s.enqueue(&p.id, None, "video", "mock_video", "{}").await.unwrap();
+        assert!(s.start_job(&j.id).await.unwrap());
+        assert!(!s.start_job(&j.id).await.unwrap());
+        assert_eq!(s.interrupted().await.unwrap().len(), 1);
+        s.cancel_job(&j.id).await.unwrap();
+        s.finish_job(&j.id, "succeeded", None, None).await.unwrap(); // must not override cancel
+        assert_eq!(s.job(&j.id).await.unwrap().status, "canceled");
+        let key = s.job(&j.id).await.unwrap().idempotency_key;
+        s.retry_job(&j.id).await.unwrap();
+        let j2 = s.job(&j.id).await.unwrap();
+        assert_eq!(j2.status, "queued");
+        assert_ne!(j2.idempotency_key, key);
+    }
+
+    #[tokio::test]
+    async fn asset_versions_and_scene_delete() {
+        let (s, p) = setup().await;
+        s.replace_scenes(&p.id, &[("a".into(), "pa".into()), ("b".into(), "pb".into())]).await.unwrap();
+        let sc = s.scenes(&p.id).await.unwrap();
+        let a1 = s.add_asset(&p.id, Some(&sc[0].id), "video", "x1", None).await.unwrap();
+        let a2 = s.add_asset(&p.id, Some(&sc[0].id), "video", "x2", None).await.unwrap();
+        assert_eq!((a1.version, a2.version), (1, 2));
+        assert_eq!(s.next_version(&p.id, Some(&sc[1].id), "video").await.unwrap(), 1);
+        s.delete_scene(&sc[0].id).await.unwrap();
+        assert_eq!(s.asset(&a1.id).await.unwrap().scene_id, None);
+        let added = s.add_scene(&p.id).await.unwrap();
+        assert_eq!(added.idx, 2);
+    }
+
+    #[tokio::test]
+    async fn undo_redo_timeline() {
+        let (s, p) = setup().await;
+        let t = s.tracks(&p.id).await.unwrap();
+        let clip = |id: &str, start| Clip { id: id.into(), track_id: t[3].id.clone(), asset_id: None, start_ms: start, in_ms: 0, out_ms: Some(1000), volume: 1.0, transform_json: None };
+        s.apply_edit(&p.id, vec![clip("a", 0)]).await.unwrap();
+        s.apply_edit(&p.id, vec![clip("a", 500), clip("b", 2000)]).await.unwrap();
+        assert!(s.undo_redo(&p.id, false).await.unwrap());
+        assert_eq!(s.clips(&p.id).await.unwrap(), vec![clip("a", 0)]);
+        assert!(s.undo_redo(&p.id, true).await.unwrap());
+        assert_eq!(s.clips(&p.id).await.unwrap().len(), 2);
+        assert!(!s.undo_redo(&p.id, true).await.unwrap());
+        s.undo_redo(&p.id, false).await.unwrap();
+        s.apply_edit(&p.id, vec![]).await.unwrap(); // new edit drops the redo branch
+        assert!(!s.undo_redo(&p.id, true).await.unwrap());
+        // a clip on another project's track is rejected
+        let mut bad = clip("c", 0);
+        bad.track_id = "nope".into();
+        assert!(s.apply_edit(&p.id, vec![bad]).await.is_err());
     }
 }

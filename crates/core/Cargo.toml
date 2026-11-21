@@ -9,4 +9,5 @@ serde_json = "1.0.154"
 sqlx = { version = "0.9.1", features = ["runtime-tokio", "sqlite", "migrate"] }
 thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "time"] }
+toml = "1.2.2"
 uuid = { version = "1.29.3", features = ["v4"] }
