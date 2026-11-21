@@ -26,3 +26,16 @@ Hệ điều hành: **Windows 11** (bước 1 trong "Việc cần kiểm tra khi
 
 ## D. Giai đoạn sau
 M1 giọng + Claude · M2 timeline/FFmpeg · M3 workspace đầu · M4 đủ 5 workspace (xem docs/design.md)
+
+## E. Kết quả kiểm tra CLI Higgsfield 1.2.2 (21/11/2026)
+Đã cài `@higgsfield/cli`; chưa đăng nhập nên chưa chạy job thật.
+- **JSON:** cờ toàn cục `--json` -> dùng được, không cần MCP.
+- **Tách gửi/chờ:** `generate create <job_type> --param value` (không `--wait`) trả job id; `generate wait <id> [--timeout --interval --quiet]`; `generate get <id>`; `generate list [--video|--image|--audio] --size N`. Map: `submit`=create, `poll`=get.
+- **Chờ liền:** `create --wait --wait-timeout 20m --wait-interval 5s`.
+- **Ước giá:** `generate cost <job_type> ...` (cùng tham số với create) -> dùng cho màn xác nhận trước khi chạy lô. `account` xem credit.
+- **Tham chiếu:** `--image-references`, `--video-references`, `--audio-references`, `--start-image`, `--end-image`; nhận UUID hoặc đường dẫn file (tự upload).
+- **Model:** model Seedance tên `seedance_2_0` trong ví dụ; xem `model list --video --json` và `model get <job_type>` để biết tham số (duration, resolution, aspect ratio).
+- **Chưa thấy trong --help:** lệnh hủy job, cờ idempotency key, mã thoát. Cần thử thật (`generate get --help`, thử Ctrl+C, đọc tài liệu repo higgsfield-ai/cli). Nếu không có idempotency: lưu job id ngay sau create, không gửi lại khi chưa có id.
+- [ ] `higgsfield auth login` (cần bạn đăng nhập trình duyệt)
+- [ ] `higgsfield model list --video --json` và `model get seedance_2_0`: ghi duration/resolution (1080p?)
+- [ ] Cập nhật mục "Hợp đồng trait" trong docs/design.md theo trên
