@@ -101,3 +101,105 @@ pub async fn export_clips(store: &Store, project_id: &str) -> R<Vec<ExportClip>>
     }
     Ok(out)
 }
+
+/// Hash of the timeline, stored with each export to tell whether it still matches.
+pub fn clips_hash(clips: &[Clip]) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    serde_json::to_string(clips).unwrap().hash(&mut h);
+    format!("{:016x}", h.finish())
+}
+
+fn clip_end(c: &Clip, assets: &HashMap<String, Asset>) -> i64 {
+    let out = c.out_ms.or(c.asset_id.as_ref().and_then(|id| assets.get(id)).and_then(duration_ms)).unwrap_or(c.in_ms + 5000);
+    c.start_ms + out - c.in_ms
+}
+
+/// Scenes whose `kind` asset exists but none of that scene's `kind` assets is on the timeline.
+fn off_timeline<'a>(scenes: &'a [vidforge_core::Scene], assets: &HashMap<String, Asset>, clips: &[Clip], kind: &str) -> Vec<&'a vidforge_core::Scene> {
+    scenes
+        .iter()
+        .filter(|sc| assets.values().any(|a| a.scene_id.as_deref() == Some(&sc.id) && a.kind == kind))
+        .filter(|sc| !clips.iter().any(|c| c.asset_id.as_ref().and_then(|id| assets.get(id)).is_some_and(|a| a.scene_id.as_deref() == Some(&sc.id) && a.kind == kind)))
+        .collect()
+}
+
+/// Add the latest voice/shot of scenes that are missing from the timeline, without touching
+/// existing clips. A missing clip goes where the scene's other clip starts, else at the track end.
+pub async fn sync(store: &Store, project_id: &str) -> R<usize> {
+    let tracks = store.tracks(project_id).await?;
+    let track = |idx: i64| tracks.iter().find(|t| t.idx == idx).map(|t| t.id.clone());
+    let (Some(tv), Some(ta)) = (track(0), track(1)) else { return err("dự án thiếu track mặc định") };
+    let assets: HashMap<String, Asset> = store.assets(project_id).await?.into_iter().map(|a| (a.id.clone(), a)).collect();
+    let scenes = store.scenes(project_id).await?;
+    let mut clips = store.clips(project_id).await?;
+    let before = clips.len();
+    for (kind, track_id) in [("video", &tv), ("voice", &ta)] {
+        for sc in off_timeline(&scenes, &assets, &clips.clone(), kind) {
+            let latest = assets.values().filter(|a| a.scene_id.as_deref() == Some(&sc.id) && a.kind == kind).max_by_key(|a| a.version).unwrap();
+            let anchor = clips.iter().find(|c| c.asset_id.as_ref().and_then(|id| assets.get(id)).is_some_and(|a| a.scene_id.as_deref() == Some(&sc.id))).map(|c| c.start_ms);
+            let start = anchor.unwrap_or_else(|| clips.iter().filter(|c| &c.track_id == track_id).map(|c| clip_end(c, &assets)).max().unwrap_or(0));
+            let len = if kind == "video" { sc.duration_ms.or(duration_ms(latest)).unwrap_or(5000) } else { duration_ms(latest).unwrap_or(5000) };
+            clips.push(Clip { id: uuid::Uuid::new_v4().to_string(), track_id: track_id.clone(), asset_id: Some(latest.id.clone()), start_ms: start, in_ms: 0, out_ms: Some(len), volume: 1.0, transform_json: None });
+        }
+    }
+    let added = clips.len() - before;
+    if added > 0 {
+        store.apply_edit(project_id, clips).await?;
+    }
+    Ok(added)
+}
+
+#[derive(Debug, Default, serde::Serialize)]
+pub struct Status {
+    pub scenes: usize,
+    pub voiced: usize,
+    pub shot: usize,
+    pub voice_off_timeline: usize,
+    pub video_off_timeline: usize,
+    pub timeline_clips: usize,
+    /// A 1080p export matches the current timeline.
+    pub export_current: bool,
+    pub has_export: bool,
+    /// What blocks "ready to publish", besides the manual checklist.
+    pub blockers: Vec<String>,
+}
+
+pub async fn status(store: &Store, project_id: &str) -> R<Status> {
+    let scenes = store.scenes(project_id).await?;
+    let assets: HashMap<String, Asset> = store.assets(project_id).await?.into_iter().map(|a| (a.id.clone(), a)).collect();
+    let clips = store.clips(project_id).await?;
+    let has = |sc: &vidforge_core::Scene, kind: &str| assets.values().any(|a| a.scene_id.as_deref() == Some(&sc.id) && a.kind == kind);
+    let hash = clips_hash(&clips);
+    let finals: Vec<&Asset> = assets.values().filter(|a| a.kind == "export" && !meta(a)["preview"].as_bool().unwrap_or(false)).collect();
+    let mut s = Status {
+        scenes: scenes.len(),
+        voiced: scenes.iter().filter(|sc| has(sc, "voice")).count(),
+        shot: scenes.iter().filter(|sc| has(sc, "video")).count(),
+        voice_off_timeline: off_timeline(&scenes, &assets, &clips, "voice").len(),
+        video_off_timeline: off_timeline(&scenes, &assets, &clips, "video").len(),
+        timeline_clips: clips.len(),
+        has_export: !finals.is_empty(),
+        export_current: !clips.is_empty() && finals.iter().any(|a| meta(a)["clips_hash"].as_str() == Some(&hash)),
+        blockers: vec![],
+    };
+    let b = &mut s.blockers;
+    if s.scenes == 0 {
+        b.push("Chưa có kịch bản".into());
+    }
+    if s.voiced < s.scenes {
+        b.push(format!("{} cảnh chưa có giọng", s.scenes - s.voiced));
+    }
+    if s.shot < s.scenes {
+        b.push(format!("{} cảnh chưa có shot", s.scenes - s.shot));
+    }
+    if s.timeline_clips == 0 {
+        b.push("Timeline trống".into());
+    } else if s.voice_off_timeline + s.video_off_timeline > 0 {
+        b.push(format!("Timeline thiếu {} giọng, {} shot đã sinh", s.voice_off_timeline, s.video_off_timeline));
+    }
+    if !s.export_current {
+        b.push(if s.has_export { "Bản xuất 1080p cũ hơn timeline hiện tại".into() } else { "Chưa xuất bản 1080p".into() });
+    }
+    Ok(s)
+}

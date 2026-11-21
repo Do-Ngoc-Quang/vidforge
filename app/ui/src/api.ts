@@ -40,7 +40,18 @@ export type Job = {
   log: string
   created_at: string
 }
-export type Bundle = { project: Project; checklist_items: string[]; scenes: Scene[]; assets: Asset[]; tracks: Track[]; clips: Clip[]; jobs: Job[] }
+export type Status = {
+  scenes: number
+  voiced: number
+  shot: number
+  voice_off_timeline: number
+  video_off_timeline: number
+  timeline_clips: number
+  export_current: boolean
+  has_export: boolean
+  blockers: string[]
+}
+export type Bundle = { project: Project; checklist_items: string[]; scenes: Scene[]; assets: Asset[]; tracks: Track[]; clips: Clip[]; jobs: Job[]; status: Status }
 export type Transform = {
   fit?: 'contain' | 'cover'
   zoom?: number
@@ -59,7 +70,7 @@ export type TimelineOp = { type: 'add'; clip: Clip } | { type: 'update'; clip: C
 
 export const call = <T,>(cmd: string, args?: Record<string, unknown>) => invoke<T>(cmd, args)
 
-export const meta = (a?: Asset | null): { duration_ms?: number; has_audio?: boolean; width?: number; height?: number; credits?: number; source?: string; preview?: boolean } =>
+export const meta = (a?: Asset | null): { duration_ms?: number; has_audio?: boolean; width?: number; height?: number; credits?: number; source?: string; preview?: boolean; clips_hash?: string } =>
   a?.meta_json ? JSON.parse(a.meta_json) : {}
 
 export const transform = (c: Clip): Transform => (c.transform_json ? JSON.parse(c.transform_json) : {})

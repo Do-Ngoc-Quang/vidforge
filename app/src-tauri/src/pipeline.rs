@@ -271,6 +271,7 @@ async fn execute(app: &Arc<App>, job: &Job) -> R<Value> {
             let preview = req["preview"].as_bool().unwrap_or(false);
             let p = store.project(pid).await?;
             let clips = crate::timeline::export_clips(store, pid).await?;
+            let hash = crate::timeline::clips_hash(&store.clips(pid).await?);
             if clips.is_empty() {
                 return err("timeline trống: dựng timeline trước khi xuất");
             }
@@ -282,7 +283,7 @@ async fn execute(app: &Arc<App>, job: &Job) -> R<Value> {
             vidforge_engine::export(&clips, &p.aspect_ratio, &out, &work, preview, progress_fn(app, job)).await?;
             let _ = std::fs::remove_dir_all(&work);
             let probe = vidforge_engine::probe(&out).await?;
-            let a = store.add_asset(pid, None, "export", &out.display().to_string(), Some(&meta(&probe, json!({ "preview": preview })))).await?;
+            let a = store.add_asset(pid, None, "export", &out.display().to_string(), Some(&meta(&probe, json!({ "preview": preview, "clips_hash": hash })))).await?;
             (app.emit)("export-progress", json!({ "project_id": pid, "progress": 1.0 }));
             Ok(json!({ "asset_id": a.id, "path": out }))
         }

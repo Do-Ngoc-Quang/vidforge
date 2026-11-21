@@ -21,6 +21,7 @@ struct Bundle {
     tracks: Vec<Track>,
     clips: Vec<Clip>,
     jobs: Vec<Job>,
+    status: timeline::Status,
 }
 
 fn on_path(bin: &str) -> bool {
@@ -30,7 +31,9 @@ fn on_path(bin: &str) -> bool {
 
 #[tauri::command]
 fn providers_check(app: S<'_>) -> Value {
+    let demo = app.providers.mode == "demo";
     let key = |k: &str| match std::env::var(k) {
+        _ if demo => "không cần (demo)",
         Ok(v) if v.starts_with("demo-") => "demo",
         Ok(v) if !v.is_empty() => "set",
         _ => "missing",
@@ -86,6 +89,7 @@ async fn project_open(app: S<'_>, id: String) -> R<Bundle> {
         tracks: s.tracks(&id).await?,
         clips: s.clips(&id).await?,
         jobs: s.jobs(Some(&id)).await?,
+        status: timeline::status(s, &id).await?,
         project,
     })
 }
@@ -99,6 +103,12 @@ async fn project_update(app: S<'_>, project: Project) -> R<()> {
     }
     if project.ready && !ticks.iter().all(|t| *t) {
         return err("phải tick hết danh sách kiểm tra trước khi đánh dấu sẵn sàng đăng");
+    }
+    if project.ready {
+        let st = timeline::status(&app.store, &project.id).await?;
+        if !st.blockers.is_empty() {
+            return err(format!("chưa sẵn sàng: {}", st.blockers.join("; ")));
+        }
     }
     if !["16:9", "9:16"].contains(&project.aspect_ratio.as_str()) {
         return err("tỷ lệ chỉ nhận 16:9 hoặc 9:16");
@@ -141,10 +151,28 @@ async fn voice_generate(app: S<'_>, scene_id: String) -> R<Job> {
     app.enqueue(&sc.project_id, Some(&sc.id), "voice", json!({ "text": sc.narration })).await
 }
 
+/// Scenes to (re)generate: all with content, or with `only_missing` those lacking a `kind` asset
+/// and not already queued or running.
+async fn targets(app: &App, project_id: &str, kind: &str, only_missing: bool) -> R<Vec<Scene>> {
+    let scenes = app.store.scenes(project_id).await?;
+    let assets = app.store.assets(project_id).await?;
+    let jobs = app.store.jobs(Some(project_id)).await?;
+    let asset_kind = if kind == "video" { "video" } else { "voice" };
+    Ok(scenes
+        .into_iter()
+        .filter(|s| !(if kind == "video" { &s.visual_prompt } else { &s.narration }).trim().is_empty())
+        .filter(|s| {
+            !only_missing
+                || !(assets.iter().any(|a| a.scene_id.as_deref() == Some(&s.id) && a.kind == asset_kind)
+                    || jobs.iter().any(|j| j.scene_id.as_deref() == Some(&s.id) && j.kind == kind && (j.status == "queued" || j.status == "running")))
+        })
+        .collect())
+}
+
 #[tauri::command]
-async fn voice_generate_all(app: S<'_>, project_id: String) -> R<Vec<Job>> {
+async fn voice_generate_all(app: S<'_>, project_id: String, only_missing: Option<bool>) -> R<Vec<Job>> {
     let mut out = Vec::new();
-    for sc in app.store.scenes(&project_id).await?.into_iter().filter(|s| !s.narration.trim().is_empty()) {
+    for sc in targets(&app, &project_id, "voice", only_missing.unwrap_or(false)).await? {
         out.push(app.enqueue(&project_id, Some(&sc.id), "voice", json!({ "text": sc.narration })).await?);
     }
     Ok(out)
@@ -170,14 +198,15 @@ async fn video_request(app: &App, sc: &Scene, draft: bool, resolution: &str) -> 
 }
 
 #[tauri::command]
-async fn shot_estimate(app: S<'_>, project_id: String, draft: bool, resolution: String) -> R<Value> {
-    let scenes = app.store.scenes(&project_id).await?;
+async fn shot_estimate(app: S<'_>, project_id: String, draft: bool, resolution: String, only_missing: Option<bool>) -> R<Value> {
+    let scenes = targets(&app, &project_id, "video", only_missing.unwrap_or(false)).await?;
     let mut credits = 0.0;
-    for sc in scenes.iter().filter(|s| !s.visual_prompt.trim().is_empty()) {
+    for sc in &scenes {
         credits += estimate_credits(&video_request(&app, sc, draft, &resolution).await?);
     }
-    let count = scenes.iter().filter(|s| !s.visual_prompt.trim().is_empty()).count();
-    Ok(json!({ "count": count, "credits": credits, "note": "ước tính theo bảng giá generate cost đã ghi trong TODO, demo không trừ credit" }))
+    let count = scenes.len();
+    let no_voice = scenes.iter().filter(|s| s.duration_ms.is_none()).count();
+    Ok(json!({ "count": count, "credits": credits, "no_voice": no_voice, "note": "ước tính theo bảng giá generate cost đã ghi trong TODO, demo không trừ credit" }))
 }
 
 #[tauri::command]
@@ -191,9 +220,9 @@ async fn shot_generate(app: S<'_>, scene_id: String, draft: bool, resolution: St
 }
 
 #[tauri::command]
-async fn shots_generate_all(app: S<'_>, project_id: String, draft: bool, resolution: String) -> R<Vec<Job>> {
+async fn shots_generate_all(app: S<'_>, project_id: String, draft: bool, resolution: String, only_missing: Option<bool>) -> R<Vec<Job>> {
     let mut out = Vec::new();
-    for sc in app.store.scenes(&project_id).await?.into_iter().filter(|s| !s.visual_prompt.trim().is_empty()) {
+    for sc in targets(&app, &project_id, "video", only_missing.unwrap_or(false)).await? {
         let req = video_request(&app, &sc, draft, &resolution).await?;
         out.push(app.enqueue(&project_id, Some(&sc.id), "video", serde_json::to_value(req)?).await?);
     }
@@ -252,6 +281,20 @@ async fn timeline_build(app: S<'_>, project_id: String, subtitles: bool) -> R<()
     timeline::build(&app.store, &project_id, subtitles).await?;
     app.project_changed(&project_id, "timeline");
     Ok(())
+}
+
+#[tauri::command]
+async fn timeline_sync(app: S<'_>, project_id: String) -> R<usize> {
+    let n = timeline::sync(&app.store, &project_id).await?;
+    app.project_changed(&project_id, "timeline");
+    Ok(n)
+}
+
+#[tauri::command]
+async fn job_clear(app: S<'_>, project_id: String) -> R<u64> {
+    let n = app.store.clear_succeeded_jobs(&project_id).await?;
+    app.project_changed(&project_id, "jobs");
+    Ok(n)
 }
 
 #[tauri::command]
@@ -332,7 +375,7 @@ pub fn run() {
             providers_check, workspace_list, project_list, project_create, project_open, project_update,
             script_generate, scene_add, scene_update, scene_delete, voice_generate, voice_generate_all,
             shot_estimate, shot_generate, shots_generate_all, asset_import, asset_waveform,
-            job_list, job_cancel, job_retry, timeline_build, timeline_apply, timeline_undo, timeline_redo, export_start,
+            job_list, job_cancel, job_retry, job_clear, timeline_build, timeline_sync, timeline_apply, timeline_undo, timeline_redo, export_start,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
@@ -416,6 +459,23 @@ mod tests {
         let out = app.store.assets(&p.id).await.unwrap().into_iter().find(|a| a.kind == "export").unwrap();
         let probe = vidforge_engine::probe(Path::new(&out.path)).await.unwrap();
         assert_eq!(probe.height, Some(960));
+
+        // a voice made after the build is reported, and sync adds only that clip
+        let st = timeline::status(&app.store, &p.id).await.unwrap();
+        assert_eq!((st.voiced, st.shot, st.voice_off_timeline, st.export_current), (2, 2, 0, false));
+        app.enqueue(&p.id, Some(&scenes[2].id), "voice", json!({})).await.unwrap();
+        wait_all(&app).await;
+        assert_eq!(timeline::status(&app.store, &p.id).await.unwrap().voice_off_timeline, 1);
+        assert_eq!(timeline::sync(&app.store, &p.id).await.unwrap(), 1);
+        assert_eq!(app.store.clips(&p.id).await.unwrap().len(), 10);
+        assert_eq!(timeline::status(&app.store, &p.id).await.unwrap().voice_off_timeline, 0);
+        // a full export of the current timeline clears the export blocker
+        let j = app.enqueue(&p.id, None, "export", json!({ "preview": false })).await.unwrap();
+        assert_eq!(wait(&app, &j.id).await.status, "succeeded");
+        let st = timeline::status(&app.store, &p.id).await.unwrap();
+        assert!(st.export_current && !st.blockers.iter().any(|b| b.contains("xuất")), "{:?}", st.blockers);
+        app.store.undo_redo(&p.id, false).await.unwrap();
+        assert!(!timeline::status(&app.store, &p.id).await.unwrap().export_current);
 
         // blocked content fails without retry; cancel stops a running job
         let mut req = video_request(&app, &scenes[2], true, "480p").await.unwrap();

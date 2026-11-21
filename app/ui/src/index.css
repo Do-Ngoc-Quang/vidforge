@@ -120,3 +120,29 @@ label.inline, label.check { display: inline-flex; gap: 6px; align-items: center;
 .jobs td.actions button { padding: 2px 8px; margin-left: 4px; }
 .progress-cell { width: 120px; }
 .log { background: var(--bg); padding: 8px; max-height: 160px; overflow: auto; font-size: 12px; white-space: pre-wrap; }
+
+/* step bar */
+.tabs.steps { gap: 6px; }
+.step { display: flex; align-items: center; gap: 8px; padding: 6px 12px 6px 8px; text-align: left; border-radius: 8px; }
+.step-no { width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 700; background: var(--panel2); color: var(--muted); flex: none; }
+.step.done .step-no { background: #1d3b2b; color: #7fe0a8; }
+.step.warn .step-no { background: #4a3a14; color: #f2c85b; }
+.step-text { display: flex; flex-direction: column; line-height: 1.2; }
+.step-text b { font-weight: 600; color: var(--text); }
+.step-text small { font-size: 11px; color: var(--muted); }
+.step.warn .step-text small { color: #f2c85b; }
+.tabs .step.active { background: var(--panel2); }
+.project-head { padding-right: 16px; }
+.banner { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 8px 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); }
+.banner.warn { border-color: var(--warn); background: #2b2414; }
+.autocheck { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 4px; }
+.autocheck .bad, .tab-body .bad { color: #ffb4ae; }
+.tab-body .ok { color: #7fe0a8; }
+.tab-body h3 { margin: 6px 0 0; font-size: 14px; }
+.card p { margin: 0; }
+.jobs-head .bar { width: 160px; }
+.jobs-filter { padding: 0 0 6px; }
+.jobs-filter button.active { border-color: var(--accent); }
+/* long data path must not widen the sidebar */
+.sidebar { overflow-x: hidden; }
+.checks li { overflow-wrap: anywhere; }

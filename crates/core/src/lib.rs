@@ -259,7 +259,7 @@ impl Store {
     }
 
     pub async fn clips(&self, project_id: &str) -> Result<Vec<Clip>> {
-        Ok(sqlx::query_as("SELECT c.* FROM clips c JOIN tracks t ON t.id = c.track_id WHERE t.project_id = ?1 ORDER BY t.idx, c.start_ms")
+        Ok(sqlx::query_as("SELECT c.* FROM clips c JOIN tracks t ON t.id = c.track_id WHERE t.project_id = ?1 ORDER BY t.idx, c.start_ms, c.id")
             .bind(project_id).fetch_all(&self.pool).await?)
     }
 
@@ -386,6 +386,11 @@ impl Store {
     pub async fn requeue(&self, id: &str) -> Result<()> {
         sqlx::query("UPDATE jobs SET status = 'queued', updated_at = datetime('now') WHERE id = ?1 AND status = 'running'").bind(id).execute(&self.pool).await?;
         Ok(())
+    }
+
+    /// Remove finished (succeeded) jobs of a project; failed and canceled stay for retry.
+    pub async fn clear_succeeded_jobs(&self, project_id: &str) -> Result<u64> {
+        Ok(sqlx::query("DELETE FROM jobs WHERE project_id = ?1 AND status = 'succeeded'").bind(project_id).execute(&self.pool).await?.rows_affected())
     }
 
     /// Jobs left `running` by a previous session.

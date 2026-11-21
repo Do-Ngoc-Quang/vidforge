@@ -1,5 +1,6 @@
 import { ask } from '@tauri-apps/plugin-dialog'
 import { useEffect, useMemo, useRef, useState } from 'react'
+import StaleBanner from './StaleBanner'
 import { call, clipEnd, fileUrl, fmt, meta, previewPath, transform, type Asset, type Bundle, type Clip, type TimelineOp, type Track, type Transform } from './api'
 
 type Run = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>
@@ -84,6 +85,7 @@ export default function Timeline({ b, run }: { b: Bundle; run: Run }) {
 
   return (
     <div className="timeline-tab">
+      <StaleBanner b={b} run={run} />
       <div className="tl-top">
         <div className={`player ${portrait ? 'portrait' : ''}`}>
           {vClip && <SyncMedia kind="video" clip={vClip} asset={assetOf(vClip)} assets={b.assets} t={t} playing={playing} tr={transform(vClip)} />}
