@@ -130,15 +130,43 @@ export default function ProjectView({ id, workspace }: { id: string; workspace?:
 type Run = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>
 type TabProps = { b: Bundle; run: Run }
 
+/** Shows "Đang lưu…" then "Đã lưu" around a save call. */
+function useSaved() {
+  const [state, setState] = useState<'' | 'saving' | 'saved'>('')
+  const t = useRef(0)
+  const wrap = async (f: () => Promise<unknown>) => {
+    setState('saving')
+    await f()
+    setState('saved')
+    clearTimeout(t.current)
+    t.current = window.setTimeout(() => setState(''), 2000)
+  }
+  const badge = state && <span className="saved small">{state === 'saving' ? 'Đang lưu…' : '✓ Đã lưu'}</span>
+  return [wrap, badge] as const
+}
+
 function ScriptTab({ b, run }: TabProps) {
   const [p, setP] = useState<Project>(b.project)
-  useEffect(() => setP(b.project), [b.project])
-  const busy = b.jobs.some((j) => j.kind === 'script' && (j.status === 'queued' || j.status === 'running'))
-  const save = (next: Project) => run('project_update', { project: next })
+  // sync only when the stored values change, so a reload does not wipe what is being typed
+  useEffect(() => setP(b.project), [b.project.topic, b.project.aspect_ratio, b.project.outline]) // eslint-disable-line react-hooks/exhaustive-deps
+  const [saving, badge] = useSaved()
+  const [drag, setDrag] = useState<{ id: string; over: string | null } | null>(null)
+  const busy = b.jobs.some((j) => j.kind === 'script' && !j.scene_id && active(j))
+  const save = (next: Project) => saving(() => run('project_update', { project: next }))
+  const move = (ids: string[]) => run('scene_reorder', { projectId: b.project.id, ids })
+  const ids = b.scenes.map((s) => s.id)
+  const drop = (target: string) => {
+    if (!drag || drag.id === target) return setDrag(null)
+    const rest = ids.filter((i) => i !== drag.id)
+    rest.splice(rest.indexOf(target) + (ids.indexOf(drag.id) < ids.indexOf(target) ? 1 : 0), 0, drag.id)
+    setDrag(null)
+    move(rest)
+  }
+  const total = b.scenes.reduce((n, s) => n + (s.duration_ms ?? readMs(s.narration)), 0)
   return (
     <div className="stack">
-      <label>Chủ đề</label>
-      <textarea rows={3} value={p.topic} onChange={(e) => setP({ ...p, topic: e.target.value })} onBlur={() => save(p)} />
+      <div className="row"><label>Chủ đề</label>{badge}</div>
+      <textarea rows={3} value={p.topic} onChange={(e) => setP({ ...p, topic: e.target.value })} onBlur={() => p.topic !== b.project.topic && save(p)} />
       <div className="row">
         <label>Tỷ lệ</label>
         <select value={p.aspect_ratio} onChange={(e) => save({ ...p, aspect_ratio: e.target.value })}>
@@ -154,8 +182,9 @@ function ScriptTab({ b, run }: TabProps) {
             run('script_generate', { projectId: b.project.id })
           }}
         >
-          {busy ? 'Claude đang viết…' : 'Viết dàn ý + kịch bản (Claude)'}
+          {busy ? 'Claude đang viết…' : b.scenes.length ? 'Viết lại toàn bộ kịch bản (Claude)' : 'Viết dàn ý + kịch bản (Claude)'}
         </button>
+        {b.scenes.length > 0 && <span className="muted small">{b.scenes.length} cảnh · khoảng {fmt(total)}</span>}
       </div>
       {b.project.outline && (
         <div className="card">
@@ -163,22 +192,82 @@ function ScriptTab({ b, run }: TabProps) {
           <ol>{b.project.outline.split('\n').map((l, i) => <li key={i}>{l}</li>)}</ol>
         </div>
       )}
-      {b.scenes.map((s) => <SceneEditor key={s.id} s={s} run={run} />)}
+      {b.scenes.map((s, i) => (
+        <SceneEditor
+          key={s.id}
+          s={s}
+          run={run}
+          rewriting={b.jobs.some((j) => j.kind === 'script' && j.scene_id === s.id && active(j))}
+          dragOver={drag?.over === s.id && drag.id !== s.id}
+          onDragStart={() => setDrag({ id: s.id, over: null })}
+          onDragOver={() => drag && drag.over !== s.id && setDrag({ ...drag, over: s.id })}
+          onDrop={() => drop(s.id)}
+          onDragEnd={() => setDrag(null)}
+          onUp={i > 0 ? () => move(ids.map((x, k) => (k === i - 1 ? s.id : k === i ? ids[i - 1] : x))) : undefined}
+          onDown={i < ids.length - 1 ? () => move(ids.map((x, k) => (k === i + 1 ? s.id : k === i ? ids[i + 1] : x))) : undefined}
+        />
+      ))}
       <button onClick={() => run('scene_add', { projectId: b.project.id })}>+ Thêm cảnh</button>
     </div>
   )
 }
 
-function SceneEditor({ s, run }: { s: Scene; run: Run }) {
+/** Reading time estimate for Vietnamese narration, ~14 characters per second (same as the mock voice). */
+const readMs = (text: string) => Math.round((text.trim().length / 14) * 1000)
+
+function SceneEditor({ s, run, rewriting, dragOver, onDragStart, onDragOver, onDrop, onDragEnd, onUp, onDown }: {
+  s: Scene
+  run: Run
+  rewriting: boolean
+  dragOver: boolean
+  onDragStart: () => void
+  onDragOver: () => void
+  onDrop: () => void
+  onDragEnd: () => void
+  onUp?: () => void
+  onDown?: () => void
+}) {
   const [v, setV] = useState(s)
-  useEffect(() => setV(s), [s])
-  const save = () => (v.narration !== s.narration || v.visual_prompt !== s.visual_prompt) && run('scene_update', { id: s.id, narration: v.narration, visualPrompt: v.visual_prompt })
+  useEffect(() => setV(s), [s.narration, s.visual_prompt, s.idx]) // eslint-disable-line react-hooks/exhaustive-deps
+  const [saving, badge] = useSaved()
+  const [draggable, setDraggable] = useState(false)
+  const save = () =>
+    (v.narration !== s.narration || v.visual_prompt !== s.visual_prompt) &&
+    saving(() => run('scene_update', { id: s.id, narration: v.narration, visualPrompt: v.visual_prompt }))
+  const est = readMs(v.narration)
   return (
-    <div className="card scene">
+    <div
+      className={`card scene ${dragOver ? 'drag-over' : ''}`}
+      draggable={draggable}
+      onDragStart={(e) => {
+        e.dataTransfer.effectAllowed = 'move'
+        onDragStart()
+      }}
+      onDragOver={(e) => {
+        e.preventDefault()
+        onDragOver()
+      }}
+      onDrop={(e) => {
+        e.preventDefault()
+        onDrop()
+      }}
+      onDragEnd={() => {
+        setDraggable(false)
+        onDragEnd()
+      }}
+    >
       <div className="row">
+        <span className="handle" title="Kéo để đổi thứ tự" onMouseDown={() => setDraggable(true)} onMouseUp={() => setDraggable(false)}>⠿</span>
         <b>Cảnh {s.idx + 1}</b>
-        {s.duration_ms != null && <span className="muted">giọng {fmt(s.duration_ms)}</span>}
+        <span className={`small ${est > 30000 ? 'bad' : 'muted'}`} title="Ước tính theo 14 ký tự/giây">
+          đọc ≈ {fmt(est)}{est > 30000 && ' · dài hơn 30 giây, một shot không phủ hết'}
+        </span>
+        {s.duration_ms != null && <span className="muted small">· giọng thật {fmt(s.duration_ms)}</span>}
+        {badge}
         <span className="grow" />
+        <button aria-label="Lên trên" disabled={!onUp} onClick={onUp}>↑</button>
+        <button aria-label="Xuống dưới" disabled={!onDown} onClick={onDown}>↓</button>
+        <button disabled={rewriting} onClick={() => run('scene_rewrite', { sceneId: s.id })}>{rewriting ? 'Đang viết lại…' : 'Viết lại cảnh này'}</button>
         <button className="danger" onClick={async () => (await ask(`Xóa cảnh ${s.idx + 1}?`)) && run('scene_delete', { id: s.id })}>Xóa</button>
       </div>
       <label>Lời đọc</label>
@@ -199,6 +288,19 @@ function MediaTab({ b, run }: TabProps) {
   const sceneJob = (s: Scene, kind: string) => b.jobs.find((j) => j.scene_id === s.id && j.kind === kind && active(j))
 
   const all = () => confirmShots(b, run, draft, resolution, false)
+  // shot length follows the voice: without one it defaults to 5 s and will not match later
+  const shot = async (s: Scene, voicePending: boolean) => {
+    if (s.duration_ms == null) {
+      const msg = voicePending ? 'Giọng của cảnh này đang được sinh.' : 'Cảnh này chưa có giọng.'
+      if (!voicePending && (await ask(`${msg} Độ dài shot dựa theo giọng đọc.
+
+Sinh giọng trước? (khuyên dùng)`, { okLabel: 'Sinh giọng trước', cancelLabel: 'Không' })))
+        return run('voice_generate', { sceneId: s.id })
+      if (!(await ask(`${msg}
+Vẫn sinh shot dài mặc định 5 giây?`, { okLabel: 'Vẫn sinh 5 giây', cancelLabel: 'Hủy' }))) return
+    }
+    return run('shot_generate', { sceneId: s.id, draft, resolution })
+  }
   const importFile = async (kind: 'video' | 'music') => {
     const path = await open({ multiple: false, filters: [kind === 'video' ? { name: 'Video', extensions: ['mp4', 'mov', 'mkv', 'webm'] } : { name: 'Âm thanh', extensions: ['mp3', 'wav', 'm4a', 'aac', 'ogg', 'flac'] }] })
     if (typeof path === 'string') run('asset_import', { projectId: pid, path, kind })
@@ -238,7 +340,7 @@ function MediaTab({ b, run }: TabProps) {
               {voices.length > 1 && <span className="muted small">{voices.length} phiên bản giọng</span>}
             </div>
             <div className="media-col">
-              <button disabled={!!sj} onClick={() => run('shot_generate', { sceneId: s.id, draft, resolution })}>
+              <button disabled={!!sj} onClick={() => shot(s, !!vj)}>
                 {sj ? `Đang sinh cảnh ${Math.round((sj.progress ?? 0) * 100)}%` : shots.length ? 'Sinh lại (phiên bản mới)' : 'Sinh cảnh'}
               </button>
               <div className="versions">

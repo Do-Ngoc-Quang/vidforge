@@ -1,39 +1,56 @@
 import { listen } from '@tauri-apps/api/event'
+import { ask } from '@tauri-apps/plugin-dialog'
 import { useCallback, useEffect, useState } from 'react'
-import { call, errText, type Project, type Workspace } from './api'
+import { call, errText, fileUrl, type Project, type Workspace } from './api'
 import ProjectView from './Project'
 
 type Info = { mode: string; warning: string | null; data_dir: string; ffmpeg: boolean; ffprobe: boolean; higgsfield_cli: boolean; elevenlabs_key: string; anthropic_key: string; providers: string[] }
+type Card = Project & { thumb: string | null; scenes: number; voiced: number; shot: number; blockers: number }
+
+/** "2026-11-21 09:34:00" (UTC from SQLite) -> local short date-time. */
+const when = (s: string) => new Date(s.replace(' ', 'T') + 'Z').toLocaleString('vi-VN', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })
 
 export default function App() {
   const [info, setInfo] = useState<Info | null>(null)
   const [workspaces, setWorkspaces] = useState<Workspace[]>([])
-  const [projects, setProjects] = useState<Project[]>([])
-  const [filter, setFilter] = useState<string>('')
+  const [projects, setProjects] = useState<Card[]>([])
+  const [filter, setFilter] = useState('')
+  const [archived, setArchived] = useState(false)
   const [current, setCurrent] = useState<string | null>(null)
+  const [creating, setCreating] = useState(false)
   const [error, setError] = useState('')
-  const [form, setForm] = useState({ workspace: '', title: '', topic: '', aspect_ratio: '' })
 
-  const reloadProjects = useCallback(() => call<Project[]>('project_list').then(setProjects).catch((e) => setError(errText(e))), [])
+  const reloadProjects = useCallback(
+    () => call<Card[]>('project_list', { includeArchived: archived }).then(setProjects).catch((e) => setError(errText(e))),
+    [archived],
+  )
 
   useEffect(() => {
     call<Info>('providers_check').then(setInfo).catch((e) => setError(errText(e)))
-    call<Workspace[]>('workspace_list').then((w) => {
-      setWorkspaces(w)
-      setForm((f) => ({ ...f, workspace: w[0]?.slug ?? '' }))
-    })
+    call<Workspace[]>('workspace_list').then(setWorkspaces)
+  }, [])
+
+  useEffect(() => {
     reloadProjects()
-    const un = listen('project-changed', () => reloadProjects())
-    return () => void un.then((f) => f())
+    // job progress events are frequent: refresh the cards at most every 500 ms
+    let t = 0
+    const soon = () => {
+      clearTimeout(t)
+      t = window.setTimeout(reloadProjects, 500)
+    }
+    const uns = [listen('project-changed', soon), listen('job-updated', soon)]
+    return () => {
+      clearTimeout(t)
+      uns.forEach((u) => u.then((f) => f()))
+    }
   }, [reloadProjects])
 
-  const create = async () => {
+  const act = async (cmd: string, args: Record<string, unknown>) => {
     setError('')
     try {
-      const p = await call<Project>('project_create', { workspace: form.workspace, title: form.title, topic: form.topic, aspectRatio: form.aspect_ratio || null })
-      setForm((f) => ({ ...f, title: '', topic: '' }))
+      const r = await call<Project | null>(cmd, args)
       await reloadProjects()
-      setCurrent(p.id)
+      return r
     } catch (e) {
       setError(errText(e))
     }
@@ -41,13 +58,14 @@ export default function App() {
 
   const wsName = (slug: string) => workspaces.find((w) => w.slug === slug)?.name ?? slug
   const shown = projects.filter((p) => !filter || p.workspace_id === filter)
+  const currentProject = projects.find((p) => p.id === current)
 
   return (
     <div className="app">
       <aside className="sidebar">
         <div className="brand">
           VidForge
-          {info && <span className={`badge ${info.mode}`} title={info.warning ?? ''}>{info.mode === 'demo' ? 'DEMO · mock' : info.mode}</span>}
+          {info && <span className={`badge ${info.mode}`} title={info.warning ?? 'Mọi nhà cung cấp là bản giả lập, không tốn credit'}>{info.mode === 'demo' ? 'DEMO · mock' : info.mode}</span>}
         </div>
         {info && (
           <details className="checks">
@@ -71,35 +89,155 @@ export default function App() {
             <li key={w.slug} className={filter === w.slug ? 'active' : ''} onClick={() => setFilter(w.slug)}>{w.name}</li>
           ))}
         </ul>
-        <h4>Dự án</h4>
-        <ul className="list">
+        <div className="row section-head">
+          <h4>Dự án</h4>
+          <span className="grow" />
+          <button className="primary small-btn" onClick={() => setCreating(true)}>+ Dự án mới</button>
+        </div>
+        <ul className="cards">
           {shown.map((p) => (
-            <li key={p.id} className={current === p.id ? 'active' : ''} onClick={() => setCurrent(p.id)}>
-              {p.title} {p.ready && <span className="pill ok">sẵn sàng</span>}
-              <div className="muted small">{wsName(p.workspace_id)} · {p.aspect_ratio}</div>
-            </li>
+            <ProjectCard
+              key={p.id}
+              p={p}
+              ws={wsName(p.workspace_id)}
+              active={current === p.id}
+              onOpen={() => setCurrent(p.id)}
+              onRename={(title) => act('project_update', { project: { ...p, title } })}
+              onDuplicate={async () => {
+                const d = await act('project_duplicate', { id: p.id })
+                if (d) setCurrent(d.id)
+              }}
+              onArchive={async () => {
+                if (!p.archived && !(await ask(`Lưu trữ "${p.title}"? Dự án và tệp vẫn giữ nguyên, chỉ ẩn khỏi danh sách.`))) return
+                await act('project_archive', { id: p.id, archived: !p.archived })
+                if (!p.archived && current === p.id) setCurrent(null)
+              }}
+            />
           ))}
           {!shown.length && <li className="muted">Chưa có dự án</li>}
         </ul>
-        <h4>Dự án mới</h4>
-        <div className="form">
-          <select value={form.workspace} onChange={(e) => setForm({ ...form, workspace: e.target.value })}>
-            {workspaces.map((w) => <option key={w.slug} value={w.slug}>{w.name}</option>)}
-          </select>
-          <input placeholder="Tên dự án" value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} />
-          <textarea placeholder="Chủ đề / ý tưởng" value={form.topic} onChange={(e) => setForm({ ...form, topic: e.target.value })} />
-          <select value={form.aspect_ratio} onChange={(e) => setForm({ ...form, aspect_ratio: e.target.value })}>
-            <option value="">Tỷ lệ mặc định của không gian</option>
-            <option value="16:9">16:9 (YouTube)</option>
-            <option value="9:16">9:16 (Shorts)</option>
-          </select>
-          <button className="primary" disabled={!form.title.trim()} onClick={create}>Tạo dự án</button>
-        </div>
-        {error && <div className="error">{error}</div>}
+        <label className="inline small muted"><input type="checkbox" checked={archived} onChange={(e) => setArchived(e.target.checked)} /> Hiện dự án đã lưu trữ</label>
+        {error && <div className="error" onClick={() => setError('')}>{error}</div>}
       </aside>
       <main className="main">
-        {current ? <ProjectView key={current} id={current} workspace={workspaces.find((w) => w.slug === projects.find((p) => p.id === current)?.workspace_id)} /> : <div className="empty">Chọn hoặc tạo một dự án.</div>}
+        {current ? (
+          <ProjectView key={current} id={current} workspace={workspaces.find((w) => w.slug === currentProject?.workspace_id)} />
+        ) : (
+          <div className="empty">
+            <p>Chọn một dự án bên trái, hoặc</p>
+            <button className="primary" onClick={() => setCreating(true)}>+ Tạo dự án mới</button>
+          </div>
+        )}
       </main>
+      {creating && (
+        <NewProject
+          workspaces={workspaces}
+          defaultWs={filter || workspaces[0]?.slug || ''}
+          onClose={() => setCreating(false)}
+          onCreate={async (args) => {
+            const p = await act('project_create', args)
+            if (p) {
+              setCreating(false)
+              setCurrent(p.id)
+            }
+          }}
+        />
+      )}
+    </div>
+  )
+}
+
+function ProjectCard({ p, ws, active, onOpen, onRename, onDuplicate, onArchive }: {
+  p: Card
+  ws: string
+  active: boolean
+  onOpen: () => void
+  onRename: (title: string) => unknown
+  onDuplicate: () => unknown
+  onArchive: () => unknown
+}) {
+  const [menu, setMenu] = useState(false)
+  const [editing, setEditing] = useState(false)
+  const [title, setTitle] = useState(p.title)
+  const commit = () => {
+    setEditing(false)
+    if (title.trim() && title !== p.title) onRename(title.trim())
+    else setTitle(p.title)
+  }
+  return (
+    <li className={`card-item ${active ? 'active' : ''} ${p.archived ? 'archived' : ''}`} onClick={onOpen}>
+      <div className="thumb">{p.thumb ? <video src={fileUrl(p.thumb) + '#t=0.5'} muted preload="metadata" /> : <span>{p.scenes ? `${p.scenes} cảnh` : 'mới'}</span>}</div>
+      <div className="card-body">
+        {editing ? (
+          <input autoFocus value={title} onClick={(e) => e.stopPropagation()} onChange={(e) => setTitle(e.target.value)} onBlur={commit} onKeyDown={(e) => (e.key === 'Enter' ? commit() : e.key === 'Escape' && (setTitle(p.title), setEditing(false)))} />
+        ) : (
+          <div className="card-title">
+            {p.title}
+            {p.ready && <span className={`pill ${p.blockers ? 'failed' : 'ok'}`}>{p.blockers ? 'cần xem lại' : 'sẵn sàng'}</span>}
+            {p.archived && <span className="pill">lưu trữ</span>}
+          </div>
+        )}
+        <div className="muted small">{ws} · {p.aspect_ratio}</div>
+        <div className="muted small">
+          {p.scenes ? `giọng ${p.voiced}/${p.scenes} · shot ${p.shot}/${p.scenes}` : 'chưa có kịch bản'} · {when(p.updated_at)}
+        </div>
+      </div>
+      <button
+        className="menu-btn"
+        aria-label="Tùy chọn dự án"
+        onClick={(e) => {
+          e.stopPropagation()
+          setMenu(!menu)
+        }}
+      >
+        ⋯
+      </button>
+      {menu && (
+        <div className="menu" onClick={(e) => e.stopPropagation()} onMouseLeave={() => setMenu(false)}>
+          <button onClick={() => (setMenu(false), setEditing(true))}>Đổi tên</button>
+          <button onClick={() => (setMenu(false), onDuplicate())}>Nhân bản (giữ kịch bản)</button>
+          <button onClick={() => (setMenu(false), onArchive())}>{p.archived ? 'Bỏ lưu trữ' : 'Lưu trữ'}</button>
+        </div>
+      )}
+    </li>
+  )
+}
+
+function NewProject({ workspaces, defaultWs, onClose, onCreate }: {
+  workspaces: Workspace[]
+  defaultWs: string
+  onClose: () => void
+  onCreate: (args: Record<string, unknown>) => unknown
+}) {
+  const [f, setF] = useState({ workspace: defaultWs, title: '', topic: '', aspect_ratio: '' })
+  const ws = workspaces.find((w) => w.slug === f.workspace)
+  return (
+    <div className="modal-backdrop" onMouseDown={onClose}>
+      <div className="modal" role="dialog" aria-label="Dự án mới" onMouseDown={(e) => e.stopPropagation()} onKeyDown={(e) => e.key === 'Escape' && onClose()}>
+        <h3>Dự án mới</h3>
+        <label>Không gian</label>
+        <select value={f.workspace} onChange={(e) => setF({ ...f, workspace: e.target.value })}>
+          {workspaces.map((w) => <option key={w.slug} value={w.slug}>{w.name}</option>)}
+        </select>
+        {ws && <p className="muted small">Phong cách: {ws.style.visual}</p>}
+        <label>Tên dự án</label>
+        <input autoFocus value={f.title} onChange={(e) => setF({ ...f, title: e.target.value })} placeholder="Ví dụ: Vì sao kim tự tháp đứng vững 4500 năm" />
+        <label>Chủ đề / ý tưởng</label>
+        <textarea rows={3} value={f.topic} onChange={(e) => setF({ ...f, topic: e.target.value })} placeholder="Claude dùng chủ đề này để viết dàn ý và kịch bản" />
+        <label>Tỷ lệ</label>
+        <select value={f.aspect_ratio} onChange={(e) => setF({ ...f, aspect_ratio: e.target.value })}>
+          <option value="">Mặc định của không gian ({ws?.aspect_ratio})</option>
+          <option value="16:9">16:9 (YouTube)</option>
+          <option value="9:16">9:16 (Shorts)</option>
+        </select>
+        <div className="row modal-actions">
+          <span className="grow" />
+          <button onClick={onClose}>Hủy</button>
+          <button className="primary" disabled={!f.title.trim()} onClick={() => onCreate({ workspace: f.workspace, title: f.title, topic: f.topic, aspectRatio: f.aspect_ratio || null })}>
+            Tạo dự án
+          </button>
+        </div>
+      </div>
     </div>
   )
 }

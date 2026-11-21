@@ -101,3 +101,27 @@ Năm việc nên làm trước đã xong và đã thử trên app thật:
 Còn lại:
 - Huy hiệu "sẵn sàng" ở danh sách dự án bên trái chưa phản ánh trạng thái "cần xem lại".
 - `timeline_sync` đặt giọng tại vị trí bắt đầu của shot cùng cảnh mà không dời các clip sau. Nếu giọng dài hơn shot thì sẽ chồng sang cảnh kế; khi đó dùng "Dựng từ cảnh" để tính lại độ dài.
+
+## Đã sửa đợt 2: các mục P1 còn lại (21/11/2026)
+
+- **Mục 9, shot khi chưa có giọng:**
+  - Bấm "Sinh cảnh" cho cảnh chưa có giọng thì app hỏi "Sinh giọng trước (khuyên dùng)". Nếu không, hỏi tiếp "Vẫn sinh 5 giây?".
+  - Khi sinh cả lô, hộp xác nhận chi phí nói rõ số cảnh chưa có giọng.
+- **Mục 10, danh sách dự án:**
+  - Mỗi dự án là một thẻ có ảnh thu nhỏ (shot đầu), tiến độ giọng và shot, giờ cập nhật, và huy hiệu "sẵn sàng" hoặc "cần xem lại".
+  - Menu ⋯ có Đổi tên (sửa ngay trên thẻ), Nhân bản (giữ kịch bản, không chép media), Lưu trữ / Bỏ lưu trữ, cùng ô "Hiện dự án đã lưu trữ".
+  - "+ Dự án mới" mở hộp thoại thay cho form cố định ở sidebar.
+- **Mục 11, tab Kịch bản:**
+  - Hiện "Đang lưu… / ✓ Đã lưu" khi lưu.
+  - Mỗi cảnh có thời gian đọc ước tính, tô đỏ nếu dài hơn 30 giây; đầu tab có tổng thời lượng.
+  - Đổi thứ tự cảnh bằng cách kéo tay nắm ⠿ hoặc bấm ↑↓.
+  - Nút "Viết lại cảnh này" chỉ gửi cảnh đó cho Claude.
+- **Sửa thêm:**
+  - Gõ dở trong ô cảnh không còn bị mất khi có sự kiện tác vụ tải lại dữ liệu.
+  - `clips_hash` chuyển sang FNV-1a vì `DefaultHasher` cho kết quả khác sau khi build lại, làm bản xuất đúng bị báo "cũ". Các bản xuất làm trước bản sửa này sẽ hiện "cũ" một lần.
+  - Thêm viền focus rõ cho bàn phím.
+
+| Màn hình | Ảnh |
+| --- | --- |
+| Hộp thoại dự án mới | ![](ux/15-new-project-dialog.png) |
+| Thẻ dự án, menu ⋯, tab kịch bản | ![](ux/16-project-cards-script.png) |

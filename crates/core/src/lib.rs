@@ -30,6 +30,8 @@ pub struct Project {
     pub outline: String,
     pub checklist_json: String,
     pub ready: bool,
+    #[serde(default)]
+    pub archived: bool,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -168,7 +170,43 @@ impl Store {
         Ok(())
     }
 
+    pub async fn set_archived(&self, id: &str, archived: bool) -> Result<()> {
+        sqlx::query("UPDATE projects SET archived = ?2 WHERE id = ?1").bind(id).bind(archived).execute(&self.pool).await?;
+        Ok(())
+    }
+
+    /// New project with the same settings and script (scenes text only, no media).
+    pub async fn duplicate_project(&self, id: &str, title: &str) -> Result<Project> {
+        let src = self.project(id).await?;
+        let n = serde_json::from_str::<Vec<bool>>(&src.checklist_json).map(|v| v.len()).unwrap_or(0);
+        let mut p = self.create_project(&src.workspace_id, title, &src.topic, &src.aspect_ratio, n).await?;
+        p.outline = src.outline.clone();
+        self.update_project(&p).await?;
+        let scenes: Vec<(String, String)> = self.scenes(id).await?.into_iter().map(|s| (s.narration, s.visual_prompt)).collect();
+        self.replace_scenes(&p.id, &scenes).await?;
+        self.project(&p.id).await
+    }
+
     // ---- scenes ----
+
+    /// Set scene order to `ids` (must be exactly the project's scenes).
+    pub async fn reorder_scenes(&self, project_id: &str, ids: &[String]) -> Result<()> {
+        let mut current: Vec<String> = self.scenes(project_id).await?.into_iter().map(|s| s.id).collect();
+        let mut wanted = ids.to_vec();
+        current.sort();
+        wanted.sort();
+        if current != wanted {
+            return Err(Error::Msg("danh sách cảnh không khớp dự án".into()));
+        }
+        let mut tx = self.pool.begin().await?;
+        // move out of the way first: (project_id, idx) is UNIQUE
+        sqlx::query("UPDATE scenes SET idx = -idx - 1 WHERE project_id = ?1").bind(project_id).execute(&mut *tx).await?;
+        for (i, id) in ids.iter().enumerate() {
+            sqlx::query("UPDATE scenes SET idx = ?2 WHERE id = ?1").bind(id).bind(i as i64).execute(&mut *tx).await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
 
     pub async fn scenes(&self, project_id: &str) -> Result<Vec<Scene>> {
         Ok(sqlx::query_as("SELECT * FROM scenes WHERE project_id = ?1 ORDER BY idx").bind(project_id).fetch_all(&self.pool).await?)
@@ -445,6 +483,15 @@ mod tests {
         assert_eq!(s.asset(&a1.id).await.unwrap().scene_id, None);
         let added = s.add_scene(&p.id).await.unwrap();
         assert_eq!(added.idx, 2);
+        let ids: Vec<String> = s.scenes(&p.id).await.unwrap().iter().rev().map(|x| x.id.clone()).collect();
+        s.reorder_scenes(&p.id, &ids).await.unwrap();
+        assert_eq!(s.scenes(&p.id).await.unwrap()[0].id, added.id);
+        assert!(s.reorder_scenes(&p.id, &ids[..1]).await.is_err());
+        let d = s.duplicate_project(&p.id, "T2").await.unwrap();
+        assert_eq!(s.scenes(&d.id).await.unwrap().len(), 2);
+        assert!(s.assets(&d.id).await.unwrap().is_empty());
+        s.set_archived(&p.id, true).await.unwrap();
+        assert!(s.project(&p.id).await.unwrap().archived);
     }
 
     #[tokio::test]

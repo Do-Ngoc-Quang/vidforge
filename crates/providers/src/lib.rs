@@ -257,6 +257,10 @@ impl LlmProvider for MockLlmProvider {
     }
 
     async fn complete(&self, req: LlmRequest) -> Result<String> {
+        // single-scene rewrite: echo the current narration back as the one scene, like a real model would
+        if let Some(n) = req.prompt.split("<narration>").nth(1).and_then(|s| s.split("</narration>").next()) {
+            return Ok(serde_json::json!({ "outline": [], "scenes": [{ "narration": n.trim(), "visual_prompt": "" }] }).to_string());
+        }
         let topic = req.prompt.split("<topic>").nth(1).and_then(|s| s.split("</topic>").next()).unwrap_or("chủ đề").trim().to_string();
         let beats = [
             ("Mở đầu", format!("Bạn có bao giờ tự hỏi về {topic}? Hôm nay chúng ta cùng tìm hiểu."), "establishing wide shot introducing the subject"),

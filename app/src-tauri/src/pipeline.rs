@@ -196,10 +196,28 @@ async fn execute(app: &Arc<App>, job: &Job) -> R<Value> {
         "script" => {
             let mut p = store.project(pid).await?;
             let ws = app.workspace(&p.workspace_id)?;
-            let prompt = ws.script_prompt(&p.topic)?;
+            let mut prompt = ws.script_prompt(&p.topic)?;
+            let target = match job.scene_id.as_deref() {
+                Some(id) => Some(store.scene(id).await?),
+                None => None,
+            };
+            if let Some(sc) = &target {
+                prompt.push_str(&format!(
+                    "
+
+Chỉ viết lại cảnh {} (giữ ý, viết hay hơn). Lời đọc hiện tại: <narration>{}</narration>. Trả về JSON có đúng 1 cảnh trong \"scenes\".",
+                    sc.idx + 1, sc.narration
+                ));
+            }
             let text = app.providers.llm.complete(LlmRequest { system: "Bạn là biên kịch video. Chỉ trả về JSON.".into(), prompt, max_tokens: 4000 }).await?;
             store.append_log(&job.id, &text).await?;
             let script = parse_script(&text)?;
+            if let Some(sc) = target {
+                let new = &script.scenes[0];
+                let prompt = if new.visual_prompt.trim().is_empty() { &sc.visual_prompt } else { &new.visual_prompt };
+                store.update_scene(&sc.id, &new.narration, prompt).await?;
+                return Ok(json!({ "scene": sc.id }));
+            }
             let scenes: Vec<(String, String)> = script.scenes.iter().map(|s| (s.narration.clone(), s.visual_prompt.clone())).collect();
             store.replace_scenes(pid, &scenes).await?;
             p.outline = script.outline.join("\n");

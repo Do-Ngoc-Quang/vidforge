@@ -57,9 +57,63 @@ fn workspace_list(app: S<'_>) -> Vec<workspace::WorkspaceCfg> {
     app.workspaces.clone()
 }
 
+#[derive(Serialize)]
+struct ProjectCard {
+    #[serde(flatten)]
+    project: Project,
+    /// Proxy (else original) of the first scene's latest shot, used as a thumbnail.
+    thumb: Option<String>,
+    scenes: usize,
+    voiced: usize,
+    shot: usize,
+    blockers: usize,
+}
+
 #[tauri::command]
-async fn project_list(app: S<'_>) -> R<Vec<Project>> {
-    Ok(app.store.projects().await?)
+async fn project_list(app: S<'_>, include_archived: Option<bool>) -> R<Vec<ProjectCard>> {
+    let mut out = Vec::new();
+    // shortcut: status per project is a few queries each, fine for tens of projects
+    for p in app.store.projects().await?.into_iter().filter(|p| include_archived.unwrap_or(false) || !p.archived) {
+        let st = timeline::status(&app.store, &p.id).await?;
+        let assets = app.store.assets(&p.id).await?;
+        let first = app.store.scenes(&p.id).await?.into_iter().next();
+        let shot = first.and_then(|sc| assets.iter().filter(|a| a.scene_id.as_deref() == Some(&sc.id) && a.kind == "video").max_by_key(|a| a.version).cloned());
+        let thumb = shot.map(|v| {
+            assets.iter().find(|a| a.kind == "proxy" && a.meta_json.as_deref().is_some_and(|m| m.contains(&v.id))).map(|a| a.path.clone()).unwrap_or(v.path)
+        });
+        out.push(ProjectCard { thumb, scenes: st.scenes, voiced: st.voiced, shot: st.shot, blockers: st.blockers.len(), project: p });
+    }
+    Ok(out)
+}
+
+#[tauri::command]
+async fn project_archive(app: S<'_>, id: String, archived: bool) -> R<()> {
+    app.store.set_archived(&id, archived).await?;
+    app.project_changed(&id, "project");
+    Ok(())
+}
+
+#[tauri::command]
+async fn project_duplicate(app: S<'_>, id: String) -> R<Project> {
+    let src = app.store.project(&id).await?;
+    let p = app.store.duplicate_project(&id, &format!("{} (bản sao)", src.title)).await?;
+    app.media(&p.id)?;
+    app.project_changed(&p.id, "project");
+    Ok(p)
+}
+
+#[tauri::command]
+async fn scene_reorder(app: S<'_>, project_id: String, ids: Vec<String>) -> R<()> {
+    app.store.reorder_scenes(&project_id, &ids).await?;
+    app.project_changed(&project_id, "scenes");
+    Ok(())
+}
+
+#[tauri::command]
+async fn scene_rewrite(app: S<'_>, scene_id: String) -> R<Job> {
+    let sc = app.store.scene(&scene_id).await?;
+    let p = app.store.project(&sc.project_id).await?;
+    app.enqueue(&p.id, Some(&sc.id), "script", json!({ "topic": p.topic, "rewrite_scene": sc.idx })).await
 }
 
 #[tauri::command]
@@ -373,6 +427,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             providers_check, workspace_list, project_list, project_create, project_open, project_update,
+            project_archive, project_duplicate, scene_reorder, scene_rewrite,
             script_generate, scene_add, scene_update, scene_delete, voice_generate, voice_generate_all,
             shot_estimate, shot_generate, shots_generate_all, asset_import, asset_waveform,
             job_list, job_cancel, job_retry, job_clear, timeline_build, timeline_sync, timeline_apply, timeline_undo, timeline_redo, export_start,
@@ -434,6 +489,13 @@ mod tests {
         wait_all(&app).await;
         let scenes = app.store.scenes(&p.id).await.unwrap();
         assert_eq!(scenes.len(), 5);
+        app.store.update_scene(&scenes[3].id, "sửa tay", "x").await.unwrap();
+        app.enqueue(&p.id, Some(&scenes[1].id), "script", json!({})).await.unwrap();
+        wait_all(&app).await;
+        let after = app.store.scenes(&p.id).await.unwrap();
+        assert_eq!((after.len(), after[3].narration.as_str()), (5, "sửa tay"));
+        assert_eq!((&after[1].narration, &after[1].visual_prompt), (&scenes[1].narration, &scenes[1].visual_prompt)); // mock echoes the scene
+        app.store.update_scene(&scenes[3].id, &scenes[3].narration, &scenes[3].visual_prompt).await.unwrap();
         let _ = j;
 
         for sc in scenes.iter().take(2) {

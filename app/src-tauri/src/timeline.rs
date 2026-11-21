@@ -103,11 +103,15 @@ pub async fn export_clips(store: &Store, project_id: &str) -> R<Vec<ExportClip>>
 }
 
 /// Hash of the timeline, stored with each export to tell whether it still matches.
+/// FNV-1a over the JSON: must stay identical across builds (std's DefaultHasher does not promise that).
 pub fn clips_hash(clips: &[Clip]) -> String {
-    use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    serde_json::to_string(clips).unwrap().hash(&mut h);
-    format!("{:016x}", h.finish())
+    let h = serde_json::to_string(clips).unwrap().bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3));
+    format!("{h:016x}")
+}
+
+#[test]
+fn clips_hash_is_stable() {
+    assert_eq!(clips_hash(&[]), "09612b07b5ecb5a5"); // FNV-1a of "[]"; changing it marks every export as stale
 }
 
 fn clip_end(c: &Clip, assets: &HashMap<String, Asset>) -> i64 {

@@ -17,6 +17,7 @@ export type Project = {
   outline: string
   checklist_json: string
   ready: boolean
+  archived: boolean
   created_at: string
   updated_at: string
 }
