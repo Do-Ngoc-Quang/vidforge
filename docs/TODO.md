@@ -45,3 +45,12 @@ M1 giọng + Claude · M2 timeline/FFmpeg · M3 workspace đầu · M4 đủ 5 w
 - `seedance_2_0` (Seedance 2.0): `--prompt` (bắt buộc), `--duration` (integer, mặc định 5), `--resolution` 480p/720p/**1080p**/4k (mặc định 720p), `--aspect_ratio` auto/16:9/9:16/4:3/3:4/1:1/21:9, `--generate_audio` (mặc định true), `--mode std|fast` (fast chỉ 480p/720p), `--bitrate_mode`, `--genre`.
 - Tối đa 9 ảnh, 3 video, 3 audio tham chiếu, tổng 12; audio tham chiếu cần kèm ảnh hoặc video.
 - Trong repo `VideoRequest.resolution` nên cho phép 480p–4k; khoảng `duration` thật chưa rõ (design.md ghi 4–30, CLI chỉ nói integer).
+
+## G. Seedance 2.5 (`seedance_2_5`) qua CLI
+- Tham số: `--prompt` (bắt buộc), `--duration` (integer, **tối thiểu 4**, 30 chạy được), `--resolution` 480p/720p/1080p/4k (mặc định 720p), `--aspect_ratio` auto/21:9/16:9/4:3/1:1/3:4/9:16, `--generate_audio` (mặc định true), `--bitrate_mode`, `--draft` (bản nháp rẻ) hoặc `--draft_job_id`.
+- `--mode`: `t2v` (mặc định, không nhận tham chiếu), `omni_reference` (cần >=1 tham chiếu; mới được dùng start/end image), `video_edit` (đúng 1 video), `video_extension` (>=1 video, bắt buộc `--extension_mode backward|forward`).
+- Giới hạn: tối đa 50 tham chiếu, 30 ảnh (tính cả start/end).
+- Giá ước tính (`generate cost`): 5s 1080p = **80 credit**; 30s (720p mặc định) = **210 credit**. Seedance 2.0: 5s 1080p = 60 credit.
+- Khớp design.md: khoảng 4–30 giây đúng với CLI (đã xác nhận cận dưới 4; cận trên 30 chạy được, chưa thử 31+ do giới hạn lệnh).
+- Hệ quả cho trait: `VideoRequest` cần thêm `mode` và `draft`; ảnh tham chiếu phải dùng `omni_reference`, không dùng được với `t2v`.
+- Dùng `--draft` để xem thử trước khi chạy bản đầy đủ nhằm tiết kiệm credit (chưa kiểm giá nháp).
