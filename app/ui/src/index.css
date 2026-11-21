@@ -317,3 +317,10 @@ button { border-radius: 8px; }
 .recent .thumb { width: 28px; height: 20px; border-radius: 4px; flex: none; overflow: hidden; display: block; }
 .recent .thumb video { width: 100%; height: 100%; object-fit: cover; }
 .provider summary b, .provider summary .muted { white-space: nowrap; }
+
+/* settings sub-menu */
+.settings-layout { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 24px; align-items: start; }
+.subnav { position: sticky; top: 0; display: flex; flex-direction: column; gap: 2px; }
+.subnav button { text-align: left; border: none; background: none; padding: 7px 10px; border-radius: 8px; color: var(--muted); }
+.subnav button:hover { background: var(--panel2); }
+.subnav button.on { background: #e8eeff; color: var(--accent); font-weight: 600; }

@@ -2,6 +2,7 @@ import { ask, open } from '@tauri-apps/plugin-dialog'
 import { useCallback, useEffect, useState } from 'react'
 import { call, errText, fileUrl, fmt, type LibraryItem, type Workspace } from './api'
 
+const SECTIONS = ['Chung', 'Phong cách hình ảnh', 'Giọng đọc', 'Mẫu prompt kịch bản', 'Kiểm tra trước khi đăng']
 const join = (dir: string, rel: string) => `${dir.replace(/[\\/]+$/, '')}/${rel}`
 const fill = (tpl: string, topic: string, w: Workspace) =>
   tpl.replaceAll('{{topic}}', topic).replaceAll('{{style}}', w.style.visual).replaceAll('{{negative}}', w.style.negative)
@@ -53,7 +54,21 @@ export function Settings({ ws, onError }: { ws: Workspace; onError: (e: string) 
     call<string>('voice_test', { slug: ws.slug, voice: f.voice, text: sample }).then(setAudio).catch((e) => onError(errText(e)))
   }
 
+  const [at, setAt] = useState(0)
+  // highlight the section nearest the top while scrolling
+  useEffect(() => {
+    const io = new IntersectionObserver((es) => es.forEach((e) => e.isIntersecting && setAt(+e.target.id.slice(4))), { rootMargin: '-10% 0px -50% 0px' })
+    SECTIONS.forEach((_, i) => { const el = document.getElementById(`set-${i}`); el && io.observe(el) })
+    return () => io.disconnect()
+  }, [])
+
   return (
+    <div className="settings-layout">
+    <nav className="subnav" aria-label="Mục cài đặt">
+      {SECTIONS.map((t, i) => (
+        <button key={t} className={at === i ? 'on' : ''} onClick={() => (setAt(i), document.getElementById(`set-${i}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' }))}>{t}</button>
+      ))}
+    </nav>
     <div className="settings stack">
       <div className="row save-bar">
         <span className="muted small">Lưu vào workspaces/{ws.slug}/workspace.toml và {ws.script.template}</span>
@@ -63,7 +78,7 @@ export function Settings({ ws, onError }: { ws: Workspace; onError: (e: string) 
         <button className="primary" disabled={!dirty || busy} onClick={save}>Lưu cài đặt</button>
       </div>
 
-      <section className="card">
+      <section className="card" id="set-0">
         <h4>Chung</h4>
         <label>Tên không gian</label>
         <input value={f.name} onChange={(e) => set('name', e.target.value)} />
@@ -74,7 +89,7 @@ export function Settings({ ws, onError }: { ws: Workspace; onError: (e: string) 
         </select>
       </section>
 
-      <section className="card">
+      <section className="card" id="set-1">
         <h4>Phong cách hình ảnh</h4>
         <label>Mô tả phong cách (thêm vào mọi prompt sinh cảnh)</label>
         <textarea rows={2} value={f.style.visual} onChange={(e) => set('style', { ...f.style, visual: e.target.value })} />
@@ -92,7 +107,7 @@ export function Settings({ ws, onError }: { ws: Workspace; onError: (e: string) 
         </div>
       </section>
 
-      <section className="card">
+      <section className="card" id="set-2">
         <h4>Giọng đọc</h4>
         <div className="grid2">
           <div><label>Nhà cung cấp</label><input value={f.voice.provider} onChange={(e) => set('voice', { ...f.voice, provider: e.target.value })} /></div>
@@ -109,7 +124,7 @@ export function Settings({ ws, onError }: { ws: Workspace; onError: (e: string) 
         <span className="muted small">Bản demo dùng giọng giả lập (tiếng bíp), không gọi ElevenLabs.</span>
       </section>
 
-      <section className="card">
+      <section className="card" id="set-3">
         <h4>Mẫu prompt viết kịch bản</h4>
         <span className="muted small">Biến: {'{{topic}}'} (bắt buộc), {'{{style}}'}, {'{{negative}}'}</span>
         <div className="tpl">
@@ -121,7 +136,7 @@ export function Settings({ ws, onError }: { ws: Workspace; onError: (e: string) 
         </div>
       </section>
 
-      <section className="card">
+      <section className="card" id="set-4">
         <h4>Danh sách kiểm tra trước khi đăng</h4>
         {items.map((it, i) => (
           <div key={i} className="row">
@@ -136,6 +151,7 @@ export function Settings({ ws, onError }: { ws: Workspace; onError: (e: string) 
           <span className="muted small">Đổi số mục sẽ bỏ dấu tick ở các mục mới của dự án đang làm.</span>
         </div>
       </section>
+    </div>
     </div>
   )
 }
