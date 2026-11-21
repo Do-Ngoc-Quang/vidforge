@@ -1,0 +1,24 @@
+slug = "tech-ai"
+name = "Công nghệ và AI"
+aspect_ratio = "16:9"
+
+[style]
+visual = "Quay màn hình, ảnh sản phẩm, cảnh AI làm hình nền"
+negative = "No text, no subtitles, no logos."
+references = []
+
+[voice]
+provider = "elevenlabs"
+model = "eleven_turbo_v2_5"   # kiểm tra lại với tài liệu ElevenLabs
+voice_id = ""                 # demo: để trống
+language = "vi"
+
+[script]
+template = "prompts/explainer.md"
+
+[checklist]
+items = [
+  "Chỉ nói về tính năng đã tự thử",
+  "Ghi ngày kiểm tra",
+  "Đã khai báo nội dung AI khi đăng",
+]

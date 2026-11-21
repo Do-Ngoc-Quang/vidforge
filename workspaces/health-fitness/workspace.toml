@@ -1,0 +1,24 @@
+slug = "health-fitness"
+name = "Sức khỏe, dinh dưỡng và thể hình"
+aspect_ratio = "16:9"
+
+[style]
+visual = "Hoạt hình giải phẫu, minh họa bài tập"
+negative = "No text, no subtitles, no logos."
+references = []
+
+[voice]
+provider = "elevenlabs"
+model = "eleven_turbo_v2_5"   # kiểm tra lại với tài liệu ElevenLabs
+voice_id = ""                 # demo: để trống
+language = "vi"
+
+[script]
+template = "prompts/explainer.md"
+
+[checklist]
+items = [
+  "Dẫn nguồn y khoa; có cảnh báo",
+  "Không dùng nhân vật AI đóng vai bác sĩ",
+  "Đã khai báo nội dung AI khi đăng",
+]

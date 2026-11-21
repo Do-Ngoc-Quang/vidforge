@@ -1,0 +1,24 @@
+slug = "psychology"
+name = "Tâm lý và phát triển bản thân"
+aspect_ratio = "16:9"
+
+[style]
+visual = "Hoạt hình nhẹ, chữ chuyển động, giọng điềm tĩnh"
+negative = "No text, no subtitles, no logos."
+references = []
+
+[voice]
+provider = "elevenlabs"
+model = "eleven_turbo_v2_5"   # kiểm tra lại với tài liệu ElevenLabs
+voice_id = ""                 # demo: để trống
+language = "vi"
+
+[script]
+template = "prompts/explainer.md"
+
+[checklist]
+items = [
+  "Dẫn nghiên cứu khi nói khoa học chứng minh",
+  "Không chẩn đoán hay hướng dẫn điều trị",
+  "Đã khai báo nội dung AI khi đăng",
+]

@@ -1,0 +1,24 @@
+slug = "science-history"
+name = "Khoa học, lịch sử và giải mã thế giới"
+aspect_ratio = "16:9"
+
+[style]
+visual = "Hoạt hình 2D, bản đồ, mô hình minh họa"
+negative = "No text, no subtitles, no logos."
+references = []
+
+[voice]
+provider = "elevenlabs"
+model = "eleven_turbo_v2_5"   # kiểm tra lại với tài liệu ElevenLabs
+voice_id = ""                 # demo: để trống
+language = "vi"
+
+[script]
+template = "prompts/explainer.md"
+
+[checklist]
+items = [
+  "Mỗi khẳng định có nguồn",
+  "Giả thuyết ghi rõ là giả thuyết",
+  "Đã khai báo nội dung AI khi đăng",
+]

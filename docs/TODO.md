@@ -4,11 +4,11 @@ Hệ điều hành: **Windows 11** (bước 1 trong "Việc cần kiểm tra khi
 
 ## A. Môi trường
 - [x] Rust 1.99, cargo, Node 22, npm, FFmpeg/ffprobe 9.0 (có sẵn)
-- [ ] `cargo install tauri-cli --version "^2" --locked`
-- [ ] Kiểm tra WebView2 Runtime (Win11 thường có sẵn)
-- [ ] VS Build Tools (MSVC) nếu chưa có
-- [ ] Cài CLI Higgsfield (xác minh tên gói `@higgsfield/cli`), rồi `higgsfield auth login`
-- [ ] Lấy khóa API ElevenLabs, Anthropic -> lưu bằng `keyring`, không ghi vào repo
+- [x] tauri-cli 2.12.6
+- [x] WebView2 157.0.4341.60
+- [x] Visual Studio Community 2026 (MSVC)
+- [x] CLI Higgsfield 1.2.2, đã đăng nhập (0 credit)
+- [~] Khóa ElevenLabs/Anthropic: dùng khóa demo trong .env (Mock provider) cho tới khi có khóa thật
 
 ## B. Kiểm chứng trước khi code
 - [ ] `higgsfield --help`: lệnh con, cờ JSON, tiến độ, mã thoát, hủy, idempotency -> cập nhật trait
@@ -21,7 +21,7 @@ Hệ điều hành: **Windows 11** (bước 1 trong "Việc cần kiểm tra khi
 ## C. Khung xương (M0)
 - [ ] `crates/core` (đã có Store + migration), `providers` và `engine` (đang là stub `add`)
 - [ ] `app/src-tauri`: `cargo tauri init`; `app/ui`: Vite + React + TS
-- [ ] 5 `workspaces/*/workspace.toml` (mẫu trong docs/design.md)
+- [x] 5 `workspaces/*/workspace.toml` (voice_id để trống)
 - [ ] Hàng đợi job, bộ nối `higgsfield_cli`, UI danh sách dự án + bảng job
 
 ## D. Giai đoạn sau
@@ -60,3 +60,8 @@ M1 giọng + Claude · M2 timeline/FFmpeg · M3 workspace đầu · M4 đủ 5 w
 - **Idempotency: có cờ `--idempotency-key`** (tối đa 255 ký tự), thấy trong binary `hf.exe` nhưng **không hiện trong `--help`**. `generate cost` không nhận cờ này (báo "Unknown params"). **Chưa kiểm chứng trên `create`** vì 0 credit và không muốn tạo job thật. Việc cần làm: nạp credit, chạy `create --draft true --idempotency-key K` hai lần cùng K, xem có ra cùng job id không.
 - **Mã thoát:** `generate get` job không tồn tại = **3**; thiếu tham số bắt buộc = **4**. Các mã còn lại (0 thành công; mã cho lỗi mạng, bị chặn nội dung, hết credit) chưa đo. Nên parse `--json` thay vì chỉ dựa mã thoát.
 - Cách xử lý tạm nếu cờ idempotency không hoạt động: ghi `remote_id` ngay sau `create`; chưa có `remote_id` mà tiến trình bị ngắt thì chuyển `failed` và hỏi người dùng (đúng như design.md).
+
+## I. Chế độ demo để build trước (21/11/2026)
+- `.env` (gitignored) tạo từ `.env.example`: `VIDFORGE_PROVIDER_MODE=demo`, khóa giả. M0–M2 làm toàn bộ trên `Mock*Provider`; chuyển `live` khi có credit và khóa thật.
+- Việc chờ khóa/credit thật (không chặn build): kiểm `--idempotency-key`, `model_id` tiếng Việt + chọn giọng, chạy `shot01` thật, đo mã thoát, thử H.264 trên webview (làm được ngay khi có vỏ Tauri).
+- Bước tiếp theo: M0 (`cargo tauri init` trong app/src-tauri, Vite+React trong app/ui, hàng đợi job, bộ nối `higgsfield_cli` + mock).

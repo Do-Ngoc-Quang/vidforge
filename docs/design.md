@@ -197,6 +197,8 @@ pub struct VideoRequest {
     pub aspect_ratio: String,
     pub reference_images: Vec<PathBuf>,
     pub generate_audio: bool,
+    pub mode: VideoMode,   // T2v | OmniReference | VideoEdit | VideoExtension
+    pub draft: bool,       // bản nháp rẻ (4s ≈ 12 credit)
 }
 
 #[async_trait]
@@ -210,7 +212,9 @@ pub trait LlmProvider: Send + Sync {
 }
 ```
 
-- `duration_s` nằm trong khoảng 4–30 theo REST Seedance 2.5 mà `generate.py` dùng; CLI có thể khác, kiểm tra khi cài.
+- `duration_s` nằm trong khoảng 4–30; đã xác nhận qua CLI `seedance_2_5` (21/11/2026). Ảnh tham chiếu chỉ dùng được với `mode = OmniReference`.
+- CLI Higgsfield 1.2.2: `submit` = `generate create --json`, `poll` = `generate get <id> --json`. **Không có lệnh hủy**, nên `cancel` chỉ dừng tiến trình cục bộ và đánh dấu `canceled`; job phía Higgsfield vẫn chạy. Có cờ `--idempotency-key` (ẩn, chưa kiểm chứng trên `create`). Chi tiết ở docs/TODO.md mục E–H.
+- **Chế độ demo:** mỗi trait có bản `Mock*Provider` (trả tệp mẫu, không tốn credit, không cần khóa). Chọn bằng biến `VIDFORGE_PROVIDER_MODE=demo|live` (mặc định `demo`).
 - Nếu CLI chỉ chạy đến khi xong mà không tách được gửi và hỏi trạng thái, `submit` khởi chạy tiến trình con, `poll` đọc trạng thái tiến trình, tiến độ là `Running(None)`.
 - Khóa API của ElevenLabs và Anthropic lưu bằng `keyring`. Higgsfield dùng phiên đăng nhập của CLI.
 - Mỗi nhà cung cấp có giới hạn chạy song song riêng, mặc định 2 như `generate.py`.

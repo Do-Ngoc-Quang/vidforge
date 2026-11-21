@@ -1,0 +1,24 @@
+slug = "finance-business"
+name = "Tài chính cá nhân và kinh doanh"
+aspect_ratio = "16:9"
+
+[style]
+visual = "Biểu đồ, đồ họa số liệu"
+negative = "No text, no subtitles, no logos."
+references = []
+
+[voice]
+provider = "elevenlabs"
+model = "eleven_turbo_v2_5"   # kiểm tra lại với tài liệu ElevenLabs
+voice_id = ""                 # demo: để trống
+language = "vi"
+
+[script]
+template = "prompts/explainer.md"
+
+[checklist]
+items = [
+  "Số liệu có nguồn và ngày",
+  "Có dòng không phải tư vấn đầu tư; không hứa mức thu nhập",
+  "Đã khai báo nội dung AI khi đăng",
+]
