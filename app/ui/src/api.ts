@@ -36,6 +36,23 @@ export const NEXT = ['Viết kịch bản', 'Tạo giọng và cảnh', 'Dựng 
 /** Board column of a project, 0..4 (index into STEPS). */
 export const stepOf = (p: Card) =>
   p.published_at ? 4 : p.ready ? 3 : !p.scenes ? 0 : p.voiced < p.scenes || p.shot < p.scenes ? 1 : 2
+/** Dot colour of a workspace, by its position in the list. */
+const WS_COLORS = ['#34c26b', '#f0647d', '#8b6cf0', '#f2b01e', '#2bb3ee']
+export const wsColor = (list: Workspace[], slug: string) => WS_COLORS[Math.max(0, list.findIndex((w) => w.slug === slug)) % WS_COLORS.length]
+
+/** "2026-11-21 09:34:00" (UTC from SQLite) -> local short date-time. */
+export const when = (s: string) => new Date(s.replace(' ', 'T') + 'Z').toLocaleString('vi-VN', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })
+
+/** Four progress segments of a card (script, voice & shots, build, export) as css classes. */
+export const segs = (p: Card): ('done' | 'now' | 'warn' | '')[] => {
+  const s = stepOf(p)
+  return [
+    p.scenes ? 'done' : 'now',
+    !p.scenes ? '' : s >= 2 ? 'done' : 'now',
+    s >= 3 ? 'done' : s === 2 ? 'now' : '',
+    s >= 3 ? (p.blockers ? 'warn' : 'done') : '',
+  ]
+}
 export type Scene = { id: string; project_id: string; idx: number; narration: string; visual_prompt: string; duration_ms: number | null }
 export type Asset = { id: string; project_id: string; scene_id: string | null; kind: string; version: number; path: string; meta_json: string | null; created_at: string }
 export type Track = { id: string; project_id: string; kind: 'video' | 'audio' | 'text'; idx: number }

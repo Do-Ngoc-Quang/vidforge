@@ -1,14 +1,11 @@
 import { listen } from '@tauri-apps/api/event'
 import { ask } from '@tauri-apps/plugin-dialog'
 import { useCallback, useEffect, useState } from 'react'
-import { call, errText, fileUrl, type Card, type Project, type Workspace } from './api'
+import { call, errText, fileUrl, when, wsColor, type Card, type Project, type Workspace } from './api'
 import { Board, Home } from './Board'
 import ProjectView from './Project'
 
 type Info = { mode: string; warning: string | null; data_dir: string; ffmpeg: boolean; ffprobe: boolean; higgsfield_cli: boolean; elevenlabs_key: string; anthropic_key: string; providers: string[] }
-
-/** "2026-11-21 09:34:00" (UTC from SQLite) -> local short date-time. */
-const when = (s: string) => new Date(s.replace(' ', 'T') + 'Z').toLocaleString('vi-VN', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })
 
 export default function App() {
   const [info, setInfo] = useState<Info | null>(null)
@@ -85,12 +82,47 @@ export default function App() {
     <div className="app">
       <aside className="sidebar">
         <div className="brand">
+          <span className="logo">▶</span>
           VidForge
-          {info && <span className={`badge ${info.mode}`} title={info.warning ?? 'Mọi nhà cung cấp là bản giả lập, không tốn credit'}>{info.mode === 'demo' ? 'DEMO · mock' : info.mode}</span>}
+          {info && <span className={`badge ${info.mode}`} title={info.warning ?? 'Mọi nhà cung cấp là bản giả lập, không tốn credit'}>{info.mode === 'demo' ? 'Demo' : info.mode}</span>}
         </div>
+        <button className="search" onClick={() => setPalette(true)} title="Ctrl+K">
+          <span>Tìm dự án, ý tưởng…</span>
+          <kbd>Ctrl K</kbd>
+        </button>
+        <button className="primary newbtn" onClick={() => setCreating(true)} title="Ctrl+N">+ Dự án mới</button>
+        <ul className="nav">
+          <li className={!filter && !current ? 'active' : ''} onClick={() => (setFilter(''), setCurrent(null))}>⌂ Trang chủ</li>
+        </ul>
+        <h4>Không gian</h4>
+        <ul className="nav">
+          {workspaces.map((w) => (
+            <li key={w.slug} className={filter === w.slug && !current ? 'active' : ''} onClick={() => (setFilter(w.slug), setCurrent(null))}>
+              <i className="dot" style={{ background: wsColor(workspaces, w.slug) }} />
+              <span className="grow">{w.name}</span>
+              <span className="muted small">{projects.filter((p) => p.workspace_id === w.slug && !p.archived).length || 0}</span>
+            </li>
+          ))}
+        </ul>
+        <h4>Gần đây</h4>
+        <ul className="nav recent">
+          {[...projects].filter((p) => !p.archived).sort((x, y) => y.updated_at.localeCompare(x.updated_at)).slice(0, 4).map((p) => (
+            <li key={p.id} className={current === p.id ? 'active' : ''} onClick={() => setCurrent(p.id)} title={p.title}>
+              <span className="thumb">{p.thumb ? <video src={fileUrl(p.thumb) + '#t=0.5'} muted preload="metadata" /> : null}</span>
+              <span className="grow">{p.title}</span>
+            </li>
+          ))}
+          {!projects.length && <li className="muted">Chưa có dự án</li>}
+        </ul>
+        <label className="inline small muted"><input type="checkbox" checked={archived} onChange={(e) => setArchived(e.target.checked)} /> Hiện dự án đã lưu trữ</label>
+        <span className="grow" />
         {info && (
-          <details className="checks">
-            <summary>Kiểm tra nhà cung cấp</summary>
+          <details className="checks provider">
+            <summary>
+              <i className="dot" style={{ background: info.ffmpeg && info.ffprobe ? '#f2b01e' : '#d64541' }} />
+              <b>Nhà cung cấp</b>
+              <span className="muted small">{[info.ffmpeg, info.ffprobe, info.higgsfield_cli, info.elevenlabs_key.includes('có'), info.anthropic_key.includes('có')].filter(Boolean).length}/5 sẵn sàng</span>
+            </summary>
             <ul>
               <li className={info.ffmpeg ? 'ok' : 'bad'}>ffmpeg {info.ffmpeg ? 'có' : 'thiếu'}</li>
               <li className={info.ffprobe ? 'ok' : 'bad'}>ffprobe {info.ffprobe ? 'có' : 'thiếu'}</li>
@@ -103,44 +135,7 @@ export default function App() {
             </ul>
           </details>
         )}
-        <h4>Không gian</h4>
-        <ul className="list">
-          <li className={!filter && !current ? 'active' : ''} onClick={() => (setFilter(''), setCurrent(null))}>Trang chủ</li>
-          {workspaces.map((w) => (
-            <li key={w.slug} className={filter === w.slug && !current ? 'active' : ''} onClick={() => (setFilter(w.slug), setCurrent(null))}>
-              {w.name} <span className="muted small">{projects.filter((p) => p.workspace_id === w.slug && !p.archived).length || ''}</span>
-            </li>
-          ))}
-        </ul>
-        <div className="row section-head">
-          <h4>Dự án</h4>
-          <span className="grow" />
-          <button className="small-btn" onClick={() => setPalette(true)} title="Ctrl+K">Tìm</button>
-          <button className="primary small-btn" onClick={() => setCreating(true)} title="Ctrl+N">+ Dự án mới</button>
-        </div>
-        <ul className="cards">
-          {shown.map((p) => (
-            <ProjectCard
-              key={p.id}
-              p={p}
-              ws={wsName(p.workspace_id)}
-              active={current === p.id}
-              onOpen={() => setCurrent(p.id)}
-              onRename={(title) => act('project_update', { project: { ...p, title } })}
-              onDuplicate={async () => {
-                const d = await act('project_duplicate', { id: p.id })
-                if (d) setCurrent(d.id)
-              }}
-              onArchive={async () => {
-                if (!p.archived && !(await ask(`Lưu trữ "${p.title}"? Dự án và tệp vẫn giữ nguyên, chỉ ẩn khỏi danh sách.`))) return
-                await act('project_archive', { id: p.id, archived: !p.archived })
-                if (!p.archived && current === p.id) setCurrent(null)
-              }}
-            />
-          ))}
-          {!shown.length && <li className="muted">Chưa có dự án</li>}
-        </ul>
-        <label className="inline small muted"><input type="checkbox" checked={archived} onChange={(e) => setArchived(e.target.checked)} /> Hiện dự án đã lưu trữ</label>
+        {info && <div className="muted small provider-note">{info.mode === 'demo' ? 'Đang chạy mock · không gọi dịch vụ thật' : info.mode}</div>}
         {error && <div className="error" onClick={() => setError('')}>{error}</div>}
       </aside>
       <main className="main">
@@ -148,13 +143,30 @@ export default function App() {
           <>
             {currentProject && (
               <div className="crumb">
-                <button className="link-btn" onClick={() => (setFilter(currentProject.workspace_id), setCurrent(null))}>← {wsName(currentProject.workspace_id)}</button>
+                <i className="dot" style={{ background: wsColor(workspaces, currentProject.workspace_id) }} />
+                <button className="link-btn" onClick={() => (setFilter(currentProject.workspace_id), setCurrent(null))}>{wsName(currentProject.workspace_id)}</button>
+                <span className="muted">/</span>
+                <b>{currentProject.title}</b>
+                <span className="grow" />
+                <ProjectMenu
+                  p={currentProject}
+                  onRename={(title) => act('project_update', { project: { ...currentProject, title } })}
+                  onDuplicate={async () => {
+                    const d = await act('project_duplicate', { id: currentProject.id })
+                    if (d) setCurrent(d.id)
+                  }}
+                  onArchive={async () => {
+                    if (!currentProject.archived && !(await ask(`Lưu trữ "${currentProject.title}"? Dự án và tệp vẫn giữ nguyên, chỉ ẩn khỏi danh sách.`))) return
+                    await act('project_archive', { id: currentProject.id, archived: !currentProject.archived })
+                    if (!currentProject.archived) setCurrent(null)
+                  }}
+                />
               </div>
             )}
             <ProjectView key={current} id={current} workspace={workspaces.find((w) => w.slug === currentProject?.workspace_id)} />
           </>
         ) : filterWs ? (
-          <Board ws={filterWs} projects={projects} onOpen={setCurrent} onError={setError} />
+          <Board ws={filterWs} color={wsColor(workspaces, filterWs.slug)} projects={projects} onOpen={setCurrent} onError={setError} onNew={() => setCreating(true)} />
         ) : (
           <Home workspaces={workspaces} projects={projects} onWorkspace={setFilter} onOpen={setCurrent} />
         )}
@@ -191,11 +203,9 @@ export default function App() {
   )
 }
 
-function ProjectCard({ p, ws, active, onOpen, onRename, onDuplicate, onArchive }: {
+/** The "..." menu of the open project: rename, duplicate, archive. */
+function ProjectMenu({ p, onRename, onDuplicate, onArchive }: {
   p: Card
-  ws: string
-  active: boolean
-  onOpen: () => void
   onRename: (title: string) => unknown
   onDuplicate: () => unknown
   onArchive: () => unknown
@@ -209,41 +219,19 @@ function ProjectCard({ p, ws, active, onOpen, onRename, onDuplicate, onArchive }
     else setTitle(p.title)
   }
   return (
-    <li className={`card-item ${active ? 'active' : ''} ${p.archived ? 'archived' : ''}`} onClick={onOpen}>
-      <div className="thumb">{p.thumb ? <video src={fileUrl(p.thumb) + '#t=0.5'} muted preload="metadata" /> : <span>{p.scenes ? `${p.scenes} cảnh` : 'mới'}</span>}</div>
-      <div className="card-body">
-        {editing ? (
-          <input autoFocus value={title} onClick={(e) => e.stopPropagation()} onChange={(e) => setTitle(e.target.value)} onBlur={commit} onKeyDown={(e) => (e.key === 'Enter' ? commit() : e.key === 'Escape' && (setTitle(p.title), setEditing(false)))} />
-        ) : (
-          <div className="card-title">
-            {p.title}
-            {p.published_at ? <span className="pill ok">đã đăng</span> : p.ready && <span className={`pill ${p.blockers ? 'failed' : 'ok'}`}>{p.blockers ? 'cần xem lại' : 'sẵn sàng'}</span>}
-            {p.archived && <span className="pill">lưu trữ</span>}
-          </div>
-        )}
-        <div className="muted small">{ws} · {p.aspect_ratio}</div>
-        <div className="muted small">
-          {p.scenes ? `giọng ${p.voiced}/${p.scenes} · shot ${p.shot}/${p.scenes}` : 'chưa có kịch bản'} · {when(p.updated_at)}
-        </div>
-      </div>
-      <button
-        className="menu-btn"
-        aria-label="Tùy chọn dự án"
-        onClick={(e) => {
-          e.stopPropagation()
-          setMenu(!menu)
-        }}
-      >
-        ⋯
-      </button>
+    <div className="pmenu">
+      {editing && (
+        <input autoFocus value={title} aria-label="Tên dự án" onChange={(e) => setTitle(e.target.value)} onBlur={commit} onKeyDown={(e) => (e.key === 'Enter' ? commit() : e.key === 'Escape' && (setTitle(p.title), setEditing(false)))} />
+      )}
+      <button className="menu-btn" aria-label="Tùy chọn dự án" onClick={() => setMenu(!menu)}>⋯</button>
       {menu && (
-        <div className="menu" onClick={(e) => e.stopPropagation()} onMouseLeave={() => setMenu(false)}>
+        <div className="menu" onMouseLeave={() => setMenu(false)}>
           <button onClick={() => (setMenu(false), setEditing(true))}>Đổi tên</button>
           <button onClick={() => (setMenu(false), onDuplicate())}>Nhân bản (giữ kịch bản)</button>
           <button onClick={() => (setMenu(false), onArchive())}>{p.archived ? 'Bỏ lưu trữ' : 'Lưu trữ'}</button>
         </div>
       )}
-    </li>
+    </div>
   )
 }
 

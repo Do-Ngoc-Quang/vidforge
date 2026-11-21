@@ -6,7 +6,7 @@ import Jobs from './Jobs'
 import StaleBanner from './StaleBanner'
 import Timeline from './Timeline'
 
-const TABS = ['Kịch bản', 'Giọng & cảnh', 'Dựng', 'Xuất', 'Kiểm tra & đăng'] as const
+const TABS = ['Kịch bản', 'Giọng & cảnh', 'Dựng', 'Xuất & đăng'] as const
 type Tab = (typeof TABS)[number]
 type Mark = { state: 'done' | 'warn' | 'todo'; text: string }
 
@@ -21,8 +21,7 @@ function marks(b: Bundle): Record<Tab, Mark> {
       text: `giọng ${s.voiced}/${s.scenes} · shot ${s.shot}/${s.scenes}`,
     },
     'Dựng': !s.timeline_clips ? { state: 'todo', text: 'trống' } : off ? { state: 'warn', text: `thiếu ${off} tài sản` } : { state: 'done', text: `${s.timeline_clips} clip` },
-    'Xuất': s.export_current ? { state: 'done', text: 'khớp timeline' } : s.has_export ? { state: 'warn', text: 'bản xuất cũ' } : { state: 'todo', text: 'chưa xuất' },
-    'Kiểm tra & đăng': b.project.ready ? { state: 'done', text: 'sẵn sàng' } : { state: 'todo', text: s.blockers.length ? `${s.blockers.length} việc còn thiếu` : 'chờ tick' },
+    'Xuất & đăng': b.project.ready ? { state: 'done', text: 'sẵn sàng đăng' } : s.has_export && !s.export_current ? { state: 'warn', text: 'bản xuất cũ' } : s.export_current ? { state: 'todo', text: s.blockers.length ? `${s.blockers.length} việc còn thiếu` : 'chờ tick' } : { state: 'todo', text: 'chưa xuất' },
   }
 }
 
@@ -52,8 +51,8 @@ function nextStep(b: Bundle, run: Run, go: (t: Tab) => void): { label: string; a
   if (s.shot < s.scenes) return { label: `Sinh shot cho ${s.scenes - s.shot} cảnh còn thiếu…`, act: () => (go('Giọng & cảnh'), confirmShots(b, run, false, '720p', true)) }
   if (!s.timeline_clips) return { label: 'Dựng timeline', act: () => (go('Dựng'), run('timeline_build', { projectId: pid, subtitles: true })) }
   if (s.voice_off_timeline + s.video_off_timeline) return { label: 'Đưa tài sản mới lên timeline', act: () => (go('Dựng'), run('timeline_sync', { projectId: pid })) }
-  if (!s.export_current) return { label: 'Xuất MP4 1080p', act: () => (go('Xuất'), run('export_start', { projectId: pid, preview: false })) }
-  if (!b.project.ready) return { label: 'Mở danh sách kiểm tra', act: () => go('Kiểm tra & đăng') }
+  if (!s.export_current) return { label: 'Xuất MP4 1080p', act: () => (go('Xuất & đăng'), run('export_start', { projectId: pid, preview: false })) }
+  if (!b.project.ready) return { label: 'Mở danh sách kiểm tra', act: () => go('Xuất & đăng') }
   return null
 }
 
@@ -101,7 +100,8 @@ export default function ProjectView({ id, workspace }: { id: string; workspace?:
     <div className="project">
       <header className="project-head">
         <h2>{b.project.title}</h2>
-        <span className="muted">{workspace?.name} · {b.project.aspect_ratio}</span>
+        <span className="chip">{b.project.aspect_ratio}</span>
+        {b.status.scenes > 0 && <span className="chip">{b.status.scenes} cảnh</span>}
         {b.project.ready && <span className={`pill ${b.status.blockers.length ? 'failed' : 'ok'}`}>{b.status.blockers.length ? 'Sẵn sàng đăng · cần xem lại' : 'Sẵn sàng đăng'}</span>}
         <span className="grow" />
         {next && <button className="primary" disabled={next.label.startsWith('Đang chạy')} onClick={next.act}>Bước tiếp: {next.label}</button>}
@@ -119,8 +119,12 @@ export default function ProjectView({ id, workspace }: { id: string; workspace?:
         {tab === TABS[0] && <ScriptTab b={b} run={run} />}
         {tab === TABS[1] && <MediaTab b={b} run={run} />}
         {tab === TABS[2] && <Timeline b={b} run={run} />}
-        {tab === TABS[3] && <ExportTab b={b} run={run} />}
-        {tab === TABS[4] && <CheckTab b={b} run={run} />}
+        {tab === TABS[3] && (
+          <div className="export-grid">
+            <ExportTab b={b} run={run} />
+            <CheckTab b={b} run={run} />
+          </div>
+        )}
       </section>
       <Jobs jobs={b.jobs} scenes={b.scenes} run={run} />
     </div>
