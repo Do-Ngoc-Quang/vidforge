@@ -20,7 +20,18 @@ export type Project = {
   archived: boolean
   created_at: string
   updated_at: string
+  published_at: string | null
+  youtube_url: string
 }
+/** project_list row: project plus progress counts. */
+export type Card = Project & { thumb: string | null; scenes: number; voiced: number; shot: number; blockers: number }
+export type Idea = { id: string; workspace_id: string; title: string; note: string; created_at: string }
+
+export const STEPS = ['Kịch bản', 'Giọng & cảnh', 'Dựng', 'Sẵn sàng', 'Đã đăng'] as const
+export const NEXT = ['Viết kịch bản', 'Tạo giọng và cảnh', 'Dựng và xuất video', 'Đăng lên YouTube', ''] as const
+/** Board column of a project, 0..4 (index into STEPS). */
+export const stepOf = (p: Card) =>
+  p.published_at ? 4 : p.ready ? 3 : !p.scenes ? 0 : p.voiced < p.scenes || p.shot < p.scenes ? 1 : 2
 export type Scene = { id: string; project_id: string; idx: number; narration: string; visual_prompt: string; duration_ms: number | null }
 export type Asset = { id: string; project_id: string; scene_id: string | null; kind: string; version: number; path: string; meta_json: string | null; created_at: string }
 export type Track = { id: string; project_id: string; kind: 'video' | 'audio' | 'text'; idx: number }

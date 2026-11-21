@@ -34,6 +34,19 @@ pub struct Project {
     pub archived: bool,
     pub created_at: String,
     pub updated_at: String,
+    #[serde(default)]
+    pub published_at: Option<String>,
+    #[serde(default)]
+    pub youtube_url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+pub struct Idea {
+    pub id: String,
+    pub workspace_id: String,
+    pub title: String,
+    pub note: String,
+    pub created_at: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
@@ -173,6 +186,41 @@ impl Store {
     pub async fn set_archived(&self, id: &str, archived: bool) -> Result<()> {
         sqlx::query("UPDATE projects SET archived = ?2 WHERE id = ?1").bind(id).bind(archived).execute(&self.pool).await?;
         Ok(())
+    }
+
+    /// Mark published (now) with an optional link, or clear with `published = false`.
+    pub async fn set_published(&self, id: &str, published: bool, url: &str) -> Result<()> {
+        sqlx::query("UPDATE projects SET published_at = CASE WHEN ?2 THEN COALESCE(published_at, datetime('now')) END, youtube_url = ?3, updated_at = datetime('now') WHERE id = ?1")
+            .bind(id).bind(published).bind(if published { url } else { "" }).execute(&self.pool).await?;
+        Ok(())
+    }
+
+    // ---- ideas ----
+
+    pub async fn ideas(&self, workspace_id: &str) -> Result<Vec<Idea>> {
+        Ok(sqlx::query_as("SELECT * FROM ideas WHERE workspace_id = ?1 ORDER BY created_at DESC, rowid DESC").bind(workspace_id).fetch_all(&self.pool).await?)
+    }
+
+    pub async fn add_idea(&self, workspace_id: &str, title: &str, note: &str) -> Result<Idea> {
+        let id = uid();
+        sqlx::query("INSERT INTO ideas (id, workspace_id, title, note, created_at) VALUES (?1, ?2, ?3, ?4, datetime('now'))")
+            .bind(&id).bind(workspace_id).bind(title).bind(note).execute(&self.pool).await?;
+        Ok(sqlx::query_as("SELECT * FROM ideas WHERE id = ?1").bind(&id).fetch_one(&self.pool).await?)
+    }
+
+    pub async fn delete_idea(&self, id: &str) -> Result<()> {
+        sqlx::query("DELETE FROM ideas WHERE id = ?1").bind(id).execute(&self.pool).await?;
+        Ok(())
+    }
+
+    /// New project in the idea's workspace (topic = idea note or title); the idea is removed.
+    pub async fn idea_to_project(&self, id: &str, aspect_ratio: &str, checklist_len: usize) -> Result<Project> {
+        let idea: Idea = sqlx::query_as("SELECT * FROM ideas WHERE id = ?1").bind(id).fetch_optional(&self.pool).await?
+            .ok_or_else(|| Error::Msg("ý tưởng không còn".into()))?;
+        let topic = if idea.note.trim().is_empty() { &idea.title } else { &idea.note };
+        let p = self.create_project(&idea.workspace_id, &idea.title, topic, aspect_ratio, checklist_len).await?;
+        self.delete_idea(id).await?;
+        Ok(p)
     }
 
     /// New project with the same settings and script (scenes text only, no media).
@@ -492,6 +540,22 @@ mod tests {
         assert!(s.assets(&d.id).await.unwrap().is_empty());
         s.set_archived(&p.id, true).await.unwrap();
         assert!(s.project(&p.id).await.unwrap().archived);
+    }
+
+    #[tokio::test]
+    async fn ideas_and_publish() {
+        let (s, p) = setup().await;
+        let i = s.add_idea(&p.workspace_id, "Ý tưởng", "").await.unwrap();
+        assert_eq!(s.ideas(&p.workspace_id).await.unwrap().len(), 1);
+        let np = s.idea_to_project(&i.id, "16:9", 2).await.unwrap();
+        assert_eq!((np.title.as_str(), np.topic.as_str()), ("Ý tưởng", "Ý tưởng"));
+        assert!(s.ideas(&p.workspace_id).await.unwrap().is_empty());
+        s.set_published(&p.id, true, "https://youtu.be/x").await.unwrap();
+        let q = s.project(&p.id).await.unwrap();
+        assert!(q.published_at.is_some() && q.youtube_url == "https://youtu.be/x");
+        s.set_published(&p.id, false, "ignored").await.unwrap();
+        let q = s.project(&p.id).await.unwrap();
+        assert!(q.published_at.is_none() && q.youtube_url.is_empty());
     }
 
     #[tokio::test]

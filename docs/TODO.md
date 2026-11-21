@@ -75,3 +75,11 @@ Chạy: `cd app/src-tauri && cargo tauri dev`. Test: `cargo test --workspace` (c
 - **UI:** 5 tab theo 8 bước (kịch bản và sửa cảnh; giọng và cảnh có version cùng xác nhận chi phí trước khi chạy lô; timeline kéo thả, phát proxy, dạng sóng, inspector cắt/âm lượng/mờ/khung hình/màu/chữ, Ctrl+Z/Y; xuất 540p/1080p; checklist và nút "Sẵn sàng đăng"), bảng tác vụ (hủy, thử lại, nhật ký).
 - **Giới hạn đã biết:** clip hình chồng nhau bị đẩy nối tiếp, chưa có chuyển cảnh; chưa nhập ảnh tĩnh; FFmpeg lấy từ PATH, chưa đóng gói sidecar; CSP đang tắt (`csp: null`); dữ liệu nằm ở `%APPDATA%/com.vidforge.desktop/projects` (hoặc `VIDFORGE_DATA_DIR` nếu là đường dẫn tuyệt đối).
 - **Còn lại khi có khóa/credit:** bộ nối live `higgsfield_cli`, `elevenlabs`, `anthropic` (khóa lưu bằng `keyring`), cùng các mục kiểm chứng ở B và I.
+
+## K. Làm việc theo không gian (đợt A, 2026-11-21)
+
+- **Màn hình chính:** mỗi không gian một ô, đếm dự án theo bước; danh sách "Hôm nay" gồm việc dang dở, việc gần xong xếp trước, kèm bước tiếp theo. Ảnh: `docs/ux/17-home.png`.
+- **Bảng không gian:** cột Ý tưởng cùng 5 cột Kịch bản, Giọng & cảnh, Dựng, Sẵn sàng, Đã đăng. Bước được suy ra từ tiến độ, không lưu riêng. Ảnh: `docs/ux/18-board.png`.
+- **Ý tưởng:** bảng `ideas` (migration 0004). Nút "Bắt đầu" tạo dự án theo mặc định của không gian, rồi xóa ý tưởng đó.
+- **Đã đăng:** cột `projects.published_at` và `youtube_url`. Chỉ đánh dấu được khi dự án đã sẵn sàng; liên kết phải dùng https và có thể để trống.
+- **Còn lại:** đợt B (trang cài đặt không gian ghi vào workspace.toml, thư viện intro/outro/nhạc) và đợt C (viết kịch bản hàng loạt, phím tắt).

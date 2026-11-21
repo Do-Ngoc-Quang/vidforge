@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tauri::{Emitter, Manager, State};
-use vidforge_core::{workspace, Asset, Clip, Job, Project, Scene, Store, Track};
+use vidforge_core::{workspace, Asset, Clip, Idea, Job, Project, Scene, Store, Track};
 use vidforge_providers::{estimate_credits, VideoMode, VideoRequest};
 
 type S<'a> = State<'a, Arc<App>>;
@@ -97,6 +97,51 @@ async fn project_archive(app: S<'_>, id: String, archived: bool) -> R<()> {
 async fn project_duplicate(app: S<'_>, id: String) -> R<Project> {
     let src = app.store.project(&id).await?;
     let p = app.store.duplicate_project(&id, &format!("{} (bản sao)", src.title)).await?;
+    app.media(&p.id)?;
+    app.project_changed(&p.id, "project");
+    Ok(p)
+}
+
+#[tauri::command]
+async fn project_publish(app: S<'_>, id: String, published: bool, url: Option<String>) -> R<()> {
+    let url = url.unwrap_or_default();
+    let url = url.trim();
+    if published {
+        if !app.store.project(&id).await?.ready {
+            return err("chỉ đánh dấu đã đăng khi dự án đã sẵn sàng");
+        }
+        if !url.is_empty() && !url.starts_with("https://") {
+            return err("liên kết phải bắt đầu bằng https://");
+        }
+    }
+    app.store.set_published(&id, published, url).await?;
+    app.project_changed(&id, "project");
+    Ok(())
+}
+
+#[tauri::command]
+async fn idea_list(app: S<'_>, workspace: String) -> R<Vec<Idea>> {
+    Ok(app.store.ideas(&workspace).await?)
+}
+
+#[tauri::command]
+async fn idea_add(app: S<'_>, workspace: String, title: String, note: String) -> R<Idea> {
+    app.workspace(&workspace)?;
+    if title.trim().is_empty() {
+        return err("cần tiêu đề ý tưởng");
+    }
+    Ok(app.store.add_idea(&workspace, title.trim(), note.trim()).await?)
+}
+
+#[tauri::command]
+async fn idea_delete(app: S<'_>, id: String) -> R<()> {
+    Ok(app.store.delete_idea(&id).await?)
+}
+
+#[tauri::command]
+async fn idea_start(app: S<'_>, id: String, workspace: String) -> R<Project> {
+    let ws = app.workspace(&workspace)?;
+    let p = app.store.idea_to_project(&id, &ws.aspect_ratio, ws.checklist.items.len()).await?;
     app.media(&p.id)?;
     app.project_changed(&p.id, "project");
     Ok(p)
@@ -427,7 +472,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             providers_check, workspace_list, project_list, project_create, project_open, project_update,
-            project_archive, project_duplicate, scene_reorder, scene_rewrite,
+            project_archive, project_duplicate, project_publish, idea_list, idea_add, idea_delete, idea_start, scene_reorder, scene_rewrite,
             script_generate, scene_add, scene_update, scene_delete, voice_generate, voice_generate_all,
             shot_estimate, shot_generate, shots_generate_all, asset_import, asset_waveform,
             job_list, job_cancel, job_retry, job_clear, timeline_build, timeline_sync, timeline_apply, timeline_undo, timeline_redo, export_start,

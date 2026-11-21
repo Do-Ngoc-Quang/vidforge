@@ -1,11 +1,11 @@
 import { listen } from '@tauri-apps/api/event'
 import { ask } from '@tauri-apps/plugin-dialog'
 import { useCallback, useEffect, useState } from 'react'
-import { call, errText, fileUrl, type Project, type Workspace } from './api'
+import { call, errText, fileUrl, type Card, type Project, type Workspace } from './api'
+import { Board, Home } from './Board'
 import ProjectView from './Project'
 
 type Info = { mode: string; warning: string | null; data_dir: string; ffmpeg: boolean; ffprobe: boolean; higgsfield_cli: boolean; elevenlabs_key: string; anthropic_key: string; providers: string[] }
-type Card = Project & { thumb: string | null; scenes: number; voiced: number; shot: number; blockers: number }
 
 /** "2026-11-21 09:34:00" (UTC from SQLite) -> local short date-time. */
 const when = (s: string) => new Date(s.replace(' ', 'T') + 'Z').toLocaleString('vi-VN', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })
@@ -59,6 +59,7 @@ export default function App() {
   const wsName = (slug: string) => workspaces.find((w) => w.slug === slug)?.name ?? slug
   const shown = projects.filter((p) => !filter || p.workspace_id === filter)
   const currentProject = projects.find((p) => p.id === current)
+  const filterWs = workspaces.find((w) => w.slug === filter)
 
   return (
     <div className="app">
@@ -84,9 +85,11 @@ export default function App() {
         )}
         <h4>Không gian</h4>
         <ul className="list">
-          <li className={!filter ? 'active' : ''} onClick={() => setFilter('')}>Tất cả</li>
+          <li className={!filter && !current ? 'active' : ''} onClick={() => (setFilter(''), setCurrent(null))}>Trang chủ</li>
           {workspaces.map((w) => (
-            <li key={w.slug} className={filter === w.slug ? 'active' : ''} onClick={() => setFilter(w.slug)}>{w.name}</li>
+            <li key={w.slug} className={filter === w.slug && !current ? 'active' : ''} onClick={() => (setFilter(w.slug), setCurrent(null))}>
+              {w.name} <span className="muted small">{projects.filter((p) => p.workspace_id === w.slug && !p.archived).length || ''}</span>
+            </li>
           ))}
         </ul>
         <div className="row section-head">
@@ -121,12 +124,18 @@ export default function App() {
       </aside>
       <main className="main">
         {current ? (
-          <ProjectView key={current} id={current} workspace={workspaces.find((w) => w.slug === currentProject?.workspace_id)} />
+          <>
+            {currentProject && (
+              <div className="crumb">
+                <button className="link-btn" onClick={() => (setFilter(currentProject.workspace_id), setCurrent(null))}>← {wsName(currentProject.workspace_id)}</button>
+              </div>
+            )}
+            <ProjectView key={current} id={current} workspace={workspaces.find((w) => w.slug === currentProject?.workspace_id)} />
+          </>
+        ) : filterWs ? (
+          <Board ws={filterWs} projects={projects} onOpen={setCurrent} onError={setError} />
         ) : (
-          <div className="empty">
-            <p>Chọn một dự án bên trái, hoặc</p>
-            <button className="primary" onClick={() => setCreating(true)}>+ Tạo dự án mới</button>
-          </div>
+          <Home workspaces={workspaces} projects={projects} onWorkspace={setFilter} onOpen={setCurrent} />
         )}
       </main>
       {creating && (
@@ -173,7 +182,7 @@ function ProjectCard({ p, ws, active, onOpen, onRename, onDuplicate, onArchive }
         ) : (
           <div className="card-title">
             {p.title}
-            {p.ready && <span className={`pill ${p.blockers ? 'failed' : 'ok'}`}>{p.blockers ? 'cần xem lại' : 'sẵn sàng'}</span>}
+            {p.published_at ? <span className="pill ok">đã đăng</span> : p.ready && <span className={`pill ${p.blockers ? 'failed' : 'ok'}`}>{p.blockers ? 'cần xem lại' : 'sẵn sàng'}</span>}
             {p.archived && <span className="pill">lưu trữ</span>}
           </div>
         )}
