@@ -6,8 +6,12 @@ export type Workspace = {
   aspect_ratio: string
   style: { visual: string; negative: string; references: string[] }
   voice: { provider: string; model: string; voice_id: string; language: string }
+  script: { template: string }
   checklist: { items: string[] }
+  /** absolute folder of the workspace (reference images are relative to it) */
+  dir: string
 }
+export type LibraryItem = { id: string; workspace_id: string; kind: 'intro' | 'outro' | 'music' | 'shot'; name: string; path: string; duration_ms: number | null; created_at: string }
 export type Project = {
   id: string
   workspace_id: string

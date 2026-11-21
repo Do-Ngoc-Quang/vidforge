@@ -36,7 +36,7 @@ pub type Emit = Box<dyn Fn(&str, Value) + Send + Sync>;
 pub struct App {
     pub store: Store,
     pub data_dir: PathBuf,
-    pub workspaces: Vec<WorkspaceCfg>,
+    pub workspaces: std::sync::RwLock<Vec<WorkspaceCfg>>,
     pub providers: Providers,
     pub running: Mutex<HashMap<String, (String, AbortHandle)>>,
     pub notify: Notify,
@@ -44,8 +44,9 @@ pub struct App {
 }
 
 impl App {
-    pub fn workspace(&self, slug: &str) -> R<&WorkspaceCfg> {
-        self.workspaces.iter().find(|w| w.slug == slug).ok_or_else(|| AppError(format!("không có không gian {slug}")))
+    /// Snapshot of a workspace config (it can be edited while the app runs).
+    pub fn workspace(&self, slug: &str) -> R<WorkspaceCfg> {
+        self.workspaces.read().unwrap().iter().find(|w| w.slug == slug).cloned().ok_or_else(|| AppError(format!("không có không gian {slug}")))
     }
 
     pub fn media(&self, project_id: &str) -> R<PathBuf> {

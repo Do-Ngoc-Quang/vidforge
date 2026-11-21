@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tauri::{Emitter, Manager, State};
-use vidforge_core::{workspace, Asset, Clip, Idea, Job, Project, Scene, Store, Track};
+use vidforge_core::{workspace, Asset, Clip, Idea, Job, LibraryItem, Project, Scene, Store, Track};
 use vidforge_providers::{estimate_credits, VideoMode, VideoRequest};
 
 type S<'a> = State<'a, Arc<App>>;
@@ -54,7 +54,105 @@ fn providers_check(app: S<'_>) -> Value {
 
 #[tauri::command]
 fn workspace_list(app: S<'_>) -> Vec<workspace::WorkspaceCfg> {
-    app.workspaces.clone()
+    app.workspaces.read().unwrap().clone()
+}
+
+#[tauri::command]
+fn workspace_template(app: S<'_>, slug: String) -> R<String> {
+    Ok(app.workspace(&slug)?.template_text()?)
+}
+
+/// Save edited settings to `workspace.toml` + the prompt template. Slug, folder and template path stay.
+#[tauri::command]
+async fn workspace_save(app: S<'_>, cfg: workspace::WorkspaceCfg, template: String) -> R<workspace::WorkspaceCfg> {
+    save_workspace(&app, cfg, &template).await
+}
+
+async fn save_workspace(app: &App, cfg: workspace::WorkspaceCfg, template: &str) -> R<workspace::WorkspaceCfg> {
+    let old = app.workspace(&cfg.slug)?;
+    let ws = workspace::WorkspaceCfg { dir: old.dir.clone(), script: old.script.clone(), ..cfg };
+    ws.save(template)?;
+    app.store.sync_workspace(&ws.slug, &ws.name).await?;
+    if ws.checklist.items.len() != old.checklist.items.len() {
+        app.store.resize_checklists(&ws.slug, ws.checklist.items.len()).await?;
+    }
+    if let Some(w) = app.workspaces.write().unwrap().iter_mut().find(|w| w.slug == ws.slug) {
+        *w = ws.clone();
+    }
+    (app.emit)("workspaces-changed", json!(ws.slug));
+    Ok(ws)
+}
+
+/// Copy a style reference image into `<workspace>/refs/` and list it in the config.
+#[tauri::command]
+async fn workspace_add_reference(app: S<'_>, slug: String, path: String) -> R<workspace::WorkspaceCfg> {
+    let mut ws = app.workspace(&slug)?;
+    let src = PathBuf::from(&path);
+    let ext = src.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    if !["png", "jpg", "jpeg", "webp"].contains(&ext.as_str()) {
+        return err("ảnh tham chiếu phải là png, jpg hoặc webp");
+    }
+    let rel = format!("refs/{}.{ext}", &uuid::Uuid::new_v4().to_string()[..8]);
+    std::fs::create_dir_all(ws.dir.join("refs"))?;
+    std::fs::copy(&src, ws.dir.join(&rel))?;
+    ws.style.references.push(rel);
+    let template = ws.template_text()?;
+    save_workspace(&app, ws, &template).await
+}
+
+/// Speak a sample with the given voice settings (mock in demo) and return the file path.
+#[tauri::command]
+async fn voice_test(app: S<'_>, slug: String, voice: workspace::Voice, text: String) -> R<String> {
+    app.workspace(&slug)?;
+    let out = app.data_dir.join("tmp").join(format!("voice_test_{slug}_{}.m4a", &uuid::Uuid::new_v4().to_string()[..6]));
+    let file = app.providers.voice
+        .synthesize(vidforge_providers::VoiceRequest { text, voice_id: voice.voice_id, model: voice.model, language: voice.language, out_path: out })
+        .await?;
+    Ok(file.path.display().to_string())
+}
+
+const LIBRARY_KINDS: [&str; 4] = ["intro", "outro", "music", "shot"];
+
+#[tauri::command]
+async fn library_list(app: S<'_>, workspace: String) -> R<Vec<LibraryItem>> {
+    Ok(app.store.library(&workspace).await?)
+}
+
+/// Copy a file into the workspace library (`<data>/library/<slug>/`).
+#[tauri::command]
+async fn library_import(app: S<'_>, workspace: String, kind: String, path: String) -> R<LibraryItem> {
+    app.workspace(&workspace)?;
+    if !LIBRARY_KINDS.contains(&kind.as_str()) {
+        return err("loại thư viện không hợp lệ");
+    }
+    let src = PathBuf::from(&path);
+    let probe = vidforge_engine::probe(&src).await.map_err(|e| AppError(format!("không đọc được tệp: {e}")))?;
+    if kind == "music" && !probe.has_audio || kind != "music" && !probe.has_video {
+        return err(if kind == "music" { "tệp không có âm thanh" } else { "tệp không có hình" });
+    }
+    let name = src.file_name().ok_or(AppError("đường dẫn sai".into()))?.to_string_lossy().to_string();
+    let dir = app.data_dir.join("library").join(&workspace);
+    std::fs::create_dir_all(&dir)?;
+    let dst = dir.join(format!("{}_{name}", &uuid::Uuid::new_v4().to_string()[..8]));
+    std::fs::copy(&src, &dst)?;
+    let stem = src.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or(name);
+    Ok(app.store.add_library_item(&workspace, &kind, &stem, &dst.display().to_string(), Some(probe.duration_ms as i64)).await?)
+}
+
+#[tauri::command]
+async fn library_delete(app: S<'_>, id: String) -> R<()> {
+    let item = app.store.library_item(&id).await?;
+    app.store.delete_library_item(&id).await?;
+    // projects that used it hold their own copy
+    let _ = std::fs::remove_file(&item.path);
+    Ok(())
+}
+
+/// Copy a library item into a project as an imported asset.
+#[tauri::command]
+async fn library_use(app: S<'_>, project_id: String, id: String) -> R<Asset> {
+    let item = app.store.library_item(&id).await?;
+    import_file(&app, &project_id, &item.path, if item.kind == "music" { "music" } else { "video" }).await
 }
 
 #[derive(Serialize)]
@@ -282,14 +380,16 @@ async fn video_request(app: &App, sc: &Scene, draft: bool, resolution: &str) -> 
     let p = app.store.project(&sc.project_id).await?;
     let ws = app.workspace(&p.workspace_id)?;
     let secs = sc.duration_ms.map(|ms| (ms + 999) / 1000).unwrap_or(5).clamp(4, 30) as u8;
+    // style reference images keep the look consistent; they need omni_reference mode
+    let refs: Vec<PathBuf> = ws.style.references.iter().map(|r| ws.dir.join(r)).filter(|p| p.is_file()).collect();
     let req = VideoRequest {
         prompt: format!("{}. Style: {}. {}", sc.visual_prompt.trim(), ws.style.visual, ws.style.negative),
         duration_s: if draft { 4 } else { secs },
         resolution: resolution.into(),
         aspect_ratio: p.aspect_ratio.clone(),
-        reference_images: vec![],
+        mode: if refs.is_empty() { VideoMode::T2v } else { VideoMode::OmniReference },
+        reference_images: refs,
         generate_audio: false,
-        mode: VideoMode::T2v,
         draft,
     };
     req.validate()?;
@@ -331,23 +431,27 @@ async fn shots_generate_all(app: S<'_>, project_id: String, draft: bool, resolut
 /// Copy a user file (screen recording, music) into the project and probe it.
 #[tauri::command]
 async fn asset_import(app: S<'_>, project_id: String, path: String, kind: String) -> R<Asset> {
-    if !["video", "music"].contains(&kind.as_str()) {
+    import_file(&app, &project_id, &path, &kind).await
+}
+
+async fn import_file(app: &App, project_id: &str, path: &str, kind: &str) -> R<Asset> {
+    if !["video", "music"].contains(&kind) {
         return err("chỉ nhập được video hoặc nhạc");
     }
-    let src = PathBuf::from(&path);
+    let src = PathBuf::from(path);
     let probe = vidforge_engine::probe(&src).await.map_err(|e| AppError(format!("không đọc được tệp: {e}")))?;
     if kind == "video" && !probe.has_video || kind == "music" && !probe.has_audio {
         return err("tệp không có luồng phù hợp");
     }
     let name = src.file_name().ok_or(AppError("đường dẫn sai".into()))?.to_string_lossy().to_string();
-    let dst = app.media(&project_id)?.join(format!("import_{}_{name}", &uuid::Uuid::new_v4().to_string()[..8]));
+    let dst = app.media(project_id)?.join(format!("import_{}_{name}", &uuid::Uuid::new_v4().to_string()[..8]));
     std::fs::copy(&src, &dst)?;
     let meta = json!({ "duration_ms": probe.duration_ms, "width": probe.width, "height": probe.height, "has_video": probe.has_video, "has_audio": probe.has_audio, "original": path });
-    let a = app.store.add_asset(&project_id, None, &kind, &dst.display().to_string(), Some(&meta.to_string())).await?;
+    let a = app.store.add_asset(project_id, None, kind, &dst.display().to_string(), Some(&meta.to_string())).await?;
     if kind == "video" {
-        app.enqueue(&project_id, None, "proxy", json!({ "asset_id": a.id })).await?;
+        app.enqueue(project_id, None, "proxy", json!({ "asset_id": a.id })).await?;
     }
-    app.project_changed(&project_id, "assets");
+    app.project_changed(project_id, "assets");
     Ok(a)
 }
 
@@ -445,6 +549,7 @@ pub fn run() {
             std::fs::create_dir_all(&data_dir)?;
             app.asset_protocol_scope().allow_directory(&data_dir, true)?;
             let ws_dir = find_workspaces().ok_or("không tìm thấy thư mục workspaces/ (đặt VIDFORGE_WORKSPACES_DIR)")?;
+            app.asset_protocol_scope().allow_directory(&ws_dir, true)?; // style reference images
             let workspaces = workspace::load_all(&ws_dir)?;
             let handle = app.handle().clone();
             let state = tauri::async_runtime::block_on(async {
@@ -456,7 +561,7 @@ pub fn run() {
                     store,
                     providers: vidforge_providers::from_env(&data_dir),
                     data_dir,
-                    workspaces,
+                    workspaces: workspaces.into(),
                     running: Default::default(),
                     notify: Default::default(),
                     emit: Box::new(move |ev, payload| {
@@ -472,7 +577,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             providers_check, workspace_list, project_list, project_create, project_open, project_update,
-            project_archive, project_duplicate, project_publish, idea_list, idea_add, idea_delete, idea_start, scene_reorder, scene_rewrite,
+            project_archive, project_duplicate, project_publish, idea_list, idea_add, idea_delete, idea_start, workspace_template, workspace_save,
+            workspace_add_reference, voice_test, library_list, library_import, library_delete, library_use, scene_reorder, scene_rewrite,
             script_generate, scene_add, scene_update, scene_delete, voice_generate, voice_generate_all,
             shot_estimate, shot_generate, shots_generate_all, asset_import, asset_waveform,
             job_list, job_cancel, job_retry, job_clear, timeline_build, timeline_sync, timeline_apply, timeline_undo, timeline_redo, export_start,
@@ -526,7 +632,7 @@ mod tests {
         }
         let mut providers = vidforge_providers::from_env(&data_dir);
         providers.video = Arc::new(vidforge_providers::MockVideoProvider { dir: data_dir.join("mock-remote"), seconds_per_job: 0.5 });
-        let app = Arc::new(App { store, providers, data_dir, workspaces, running: Default::default(), notify: Default::default(), emit: Box::new(|_, _| {}) });
+        let app = Arc::new(App { store, providers, data_dir, workspaces: workspaces.into(), running: Default::default(), notify: Default::default(), emit: Box::new(|_, _| {}) });
         tokio::spawn(pipeline::run_loop(app.clone()));
 
         let p = app.store.create_project("science-history", "Kim tự tháp", "Kim tự tháp Giza", "9:16", 3).await.unwrap();
@@ -610,7 +716,7 @@ mod tests {
         }
         store.set_remote_id(&with_remote.id, "mock-x").await.unwrap();
         let dir = std::env::temp_dir();
-        let app = App { store, providers: vidforge_providers::from_env(&dir), data_dir: dir, workspaces: vec![], running: Default::default(), notify: Default::default(), emit: Box::new(|_, _| {}) };
+        let app = App { store, providers: vidforge_providers::from_env(&dir), data_dir: dir, workspaces: Default::default(), running: Default::default(), notify: Default::default(), emit: Box::new(|_, _| {}) };
         pipeline::recover(&app).await.unwrap();
         let st = |id: String| { let s = &app.store; async move { s.job(&id).await.unwrap() } };
         let a = st(with_remote.id.clone()).await;

@@ -1,7 +1,7 @@
 import { listen } from '@tauri-apps/api/event'
 import { ask, message, open } from '@tauri-apps/plugin-dialog'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { call, errText, fileUrl, fmt, meta, previewPath, type Asset, type Bundle, type Job, type Project, type Scene, type Workspace } from './api'
+import { call, errText, fileUrl, fmt, meta, previewPath, type Asset, type Bundle, type Job, type LibraryItem, type Project, type Scene, type Workspace } from './api'
 import Jobs from './Jobs'
 import StaleBanner from './StaleBanner'
 import Timeline from './Timeline'
@@ -306,6 +306,10 @@ Vẫn sinh shot dài mặc định 5 giây?`, { okLabel: 'Vẫn sinh 5 giây', c
     if (typeof path === 'string') run('asset_import', { projectId: pid, path, kind })
   }
   const imports = b.assets.filter((a) => !a.scene_id && (a.kind === 'video' || a.kind === 'music'))
+  const [library, setLibrary] = useState<LibraryItem[]>([])
+  useEffect(() => {
+    call<LibraryItem[]>('library_list', { workspace: b.project.workspace_id }).then(setLibrary).catch(() => setLibrary([]))
+  }, [b.project.workspace_id])
 
   return (
     <div className="stack">
@@ -319,6 +323,10 @@ Vẫn sinh shot dài mặc định 5 giây?`, { okLabel: 'Vẫn sinh 5 giây', c
         <span className="grow" />
         <button onClick={() => importFile('video')}>Nhập video quay màn hình</button>
         <button onClick={() => importFile('music')}>Nhập nhạc nền</button>
+        <select value="" onChange={(e) => e.target.value && run('library_use', { projectId: pid, id: e.target.value })} disabled={!library.length} aria-label="Lấy từ thư viện" title={library.length ? '' : 'Thư viện của không gian đang trống'}>
+          <option value="">Từ thư viện…</option>
+          {library.map((it) => <option key={it.id} value={it.id}>{{ intro: 'Intro', outro: 'Outro', music: 'Nhạc', shot: 'Cảnh' }[it.kind]}: {it.name}</option>)}
+        </select>
       </div>
       <p className="muted small">Bước 4 (shot list) dùng độ dài giọng đọc: nên sinh giọng trước, mỗi shot dài 4–30 giây theo giọng.</p>
       {!b.scenes.length && <div className="muted">Chưa có cảnh. Viết kịch bản ở tab đầu.</div>}

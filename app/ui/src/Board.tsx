@@ -1,5 +1,6 @@
 import { ask } from '@tauri-apps/plugin-dialog'
 import { useCallback, useEffect, useState } from 'react'
+import { Library, Settings } from './WorkspaceSettings'
 import { call, errText, fileUrl, NEXT, STEPS, stepOf, type Card, type Idea, type Project, type Workspace } from './api'
 
 /** Home: one tile per workspace with counts per step, and what to do today. */
@@ -64,6 +65,7 @@ export function Board({ ws, projects, onOpen, onError }: {
   onOpen: (id: string) => void
   onError: (e: string) => void
 }) {
+  const [tab, setTab] = useState<'board' | 'settings' | 'library'>('board')
   const [ideas, setIdeas] = useState<Idea[]>([])
   const [title, setTitle] = useState('')
   const reload = useCallback(() => call<Idea[]>('idea_list', { workspace: ws.slug }).then(setIdeas).catch((e) => onError(errText(e))), [ws.slug, onError])
@@ -91,8 +93,16 @@ export function Board({ ws, projects, onOpen, onError }: {
     <div className="board-wrap">
       <div className="row board-head">
         <h2>{ws.name}</h2>
-        <span className="muted small">{ws.aspect_ratio} · {ws.style.visual}</span>
+        <span className="muted small grow">{ws.aspect_ratio} · {ws.style.visual}</span>
+        <div className="seg" role="tablist">
+          {([['board', 'Bảng'], ['library', 'Thư viện'], ['settings', 'Cài đặt']] as const).map(([k, l]) => (
+            <button key={k} role="tab" aria-selected={tab === k} className={tab === k ? 'on' : ''} onClick={() => setTab(k)}>{l}</button>
+          ))}
+        </div>
       </div>
+      {tab === 'settings' && <Settings ws={ws} onError={onError} />}
+      {tab === 'library' && <Library ws={ws} onError={onError} />}
+      {tab === 'board' && (
       <div className="board">
         <section className="col">
           <h4>Ý tưởng <span className="muted">{ideas.length}</span></h4>
@@ -130,6 +140,7 @@ export function Board({ ws, projects, onOpen, onError }: {
           )
         })}
       </div>
+      )}
     </div>
   )
 }

@@ -41,6 +41,17 @@ pub struct Project {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+pub struct LibraryItem {
+    pub id: String,
+    pub workspace_id: String,
+    pub kind: String,
+    pub name: String,
+    pub path: String,
+    pub duration_ms: Option<i64>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
 pub struct Idea {
     pub id: String,
     pub workspace_id: String,
@@ -192,6 +203,45 @@ impl Store {
     pub async fn set_published(&self, id: &str, published: bool, url: &str) -> Result<()> {
         sqlx::query("UPDATE projects SET published_at = CASE WHEN ?2 THEN COALESCE(published_at, datetime('now')) END, youtube_url = ?3, updated_at = datetime('now') WHERE id = ?1")
             .bind(id).bind(published).bind(if published { url } else { "" }).execute(&self.pool).await?;
+        Ok(())
+    }
+
+    /// Pad (false) or cut every project checklist of a workspace to `n` items.
+    /// A project that gains unticked items is no longer ready.
+    pub async fn resize_checklists(&self, workspace_id: &str, n: usize) -> Result<()> {
+        let rows: Vec<(String, String)> = sqlx::query_as("SELECT id, checklist_json FROM projects WHERE workspace_id = ?1").bind(workspace_id).fetch_all(&self.pool).await?;
+        for (id, json) in rows {
+            let mut ticks: Vec<bool> = serde_json::from_str(&json).unwrap_or_default();
+            if ticks.len() != n {
+                let grew = n > ticks.len();
+                ticks.resize(n, false);
+                sqlx::query("UPDATE projects SET checklist_json = ?2, ready = ready AND NOT ?3 WHERE id = ?1")
+                    .bind(id).bind(serde_json::to_string(&ticks).unwrap()).bind(grew).execute(&self.pool).await?;
+            }
+        }
+        Ok(())
+    }
+
+    // ---- library ----
+
+    pub async fn library(&self, workspace_id: &str) -> Result<Vec<LibraryItem>> {
+        Ok(sqlx::query_as("SELECT * FROM library WHERE workspace_id = ?1 ORDER BY kind, created_at DESC").bind(workspace_id).fetch_all(&self.pool).await?)
+    }
+
+    pub async fn library_item(&self, id: &str) -> Result<LibraryItem> {
+        sqlx::query_as("SELECT * FROM library WHERE id = ?1").bind(id).fetch_optional(&self.pool).await?
+            .ok_or_else(|| Error::Msg("mục thư viện không còn".into()))
+    }
+
+    pub async fn add_library_item(&self, workspace_id: &str, kind: &str, name: &str, path: &str, duration_ms: Option<i64>) -> Result<LibraryItem> {
+        let id = uid();
+        sqlx::query("INSERT INTO library (id, workspace_id, kind, name, path, duration_ms, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, datetime('now'))")
+            .bind(&id).bind(workspace_id).bind(kind).bind(name).bind(path).bind(duration_ms).execute(&self.pool).await?;
+        self.library_item(&id).await
+    }
+
+    pub async fn delete_library_item(&self, id: &str) -> Result<()> {
+        sqlx::query("DELETE FROM library WHERE id = ?1").bind(id).execute(&self.pool).await?;
         Ok(())
     }
 
@@ -556,6 +606,18 @@ mod tests {
         s.set_published(&p.id, false, "ignored").await.unwrap();
         let q = s.project(&p.id).await.unwrap();
         assert!(q.published_at.is_none() && q.youtube_url.is_empty());
+        let mut r = s.project(&p.id).await.unwrap();
+        r.ready = true;
+        s.update_project(&r).await.unwrap();
+        s.resize_checklists(&p.workspace_id, 4).await.unwrap();
+        let r = s.project(&p.id).await.unwrap();
+        assert_eq!(r.checklist_json, "[false,false,false,false]");
+        assert!(!r.ready);
+        let li = s.add_library_item(&p.workspace_id, "intro", "Intro", "x.mp4", Some(3000)).await.unwrap();
+        assert!(s.add_library_item(&p.workspace_id, "logo", "L", "x.png", None).await.is_err());
+        assert_eq!(s.library(&p.workspace_id).await.unwrap().len(), 1);
+        s.delete_library_item(&li.id).await.unwrap();
+        assert!(s.library(&p.workspace_id).await.unwrap().is_empty());
     }
 
     #[tokio::test]

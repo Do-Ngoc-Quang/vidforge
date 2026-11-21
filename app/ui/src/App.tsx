@@ -27,7 +27,10 @@ export default function App() {
 
   useEffect(() => {
     call<Info>('providers_check').then(setInfo).catch((e) => setError(errText(e)))
-    call<Workspace[]>('workspace_list').then(setWorkspaces)
+    const load = () => call<Workspace[]>('workspace_list').then(setWorkspaces)
+    load()
+    const un = listen('workspaces-changed', load)
+    return () => void un.then((f) => f())
   }, [])
 
   useEffect(() => {
