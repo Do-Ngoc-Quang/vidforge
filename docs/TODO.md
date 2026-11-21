@@ -54,3 +54,9 @@ M1 giọng + Claude · M2 timeline/FFmpeg · M3 workspace đầu · M4 đủ 5 w
 - Khớp design.md: khoảng 4–30 giây đúng với CLI (đã xác nhận: 3 bị từ chối, 31 bị từ chối, 4 và 30 hợp lệ).
 - Hệ quả cho trait: `VideoRequest` cần thêm `mode` và `draft`; ảnh tham chiếu phải dùng `omni_reference`, không dùng được với `t2v`.
 - Dùng `--draft` để xem thử trước khi chạy bản đầy đủ nhằm tiết kiệm credit (giá nháp 4s: **12 credit**).
+
+## H. Hủy job, idempotency, mã thoát (CLI 1.2.2)
+- **Hủy job: không có.** Không lệnh nào trong `--help` của gốc, `generate`, `create`, `get`, `wait` nói tới cancel. `cancel` trong binary chỉ là hủy context Go và hủy review xuất bản project. -> `VideoProvider::cancel` làm ở phía ứng dụng: dừng `wait`/tiến trình CLI, đánh dấu `canceled` cục bộ; job phía Higgsfield vẫn chạy và vẫn tính credit. Giao diện phải nói rõ điều này.
+- **Idempotency: có cờ `--idempotency-key`** (tối đa 255 ký tự), thấy trong binary `hf.exe` nhưng **không hiện trong `--help`**. `generate cost` không nhận cờ này (báo "Unknown params"). **Chưa kiểm chứng trên `create`** vì 0 credit và không muốn tạo job thật. Việc cần làm: nạp credit, chạy `create --draft true --idempotency-key K` hai lần cùng K, xem có ra cùng job id không.
+- **Mã thoát:** `generate get` job không tồn tại = **3**; thiếu tham số bắt buộc = **4**. Các mã còn lại (0 thành công; mã cho lỗi mạng, bị chặn nội dung, hết credit) chưa đo. Nên parse `--json` thay vì chỉ dựa mã thoát.
+- Cách xử lý tạm nếu cờ idempotency không hoạt động: ghi `remote_id` ngay sau `create`; chưa có `remote_id` mà tiến trình bị ngắt thì chuyển `failed` và hỏi người dùng (đúng như design.md).
