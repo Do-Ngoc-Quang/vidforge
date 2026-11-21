@@ -62,6 +62,6 @@ M1 giọng + Claude · M2 timeline/FFmpeg · M3 workspace đầu · M4 đủ 5 w
 - Cách xử lý tạm nếu cờ idempotency không hoạt động: ghi `remote_id` ngay sau `create`; chưa có `remote_id` mà tiến trình bị ngắt thì chuyển `failed` và hỏi người dùng (đúng như design.md).
 
 ## I. Chế độ demo để build trước (21/11/2026)
-- `.env` (gitignored) tạo từ `.env.example`: `VIDFORGE_PROVIDER_MODE=demo`, khóa giả. M0–M2 làm toàn bộ trên `Mock*Provider`; chuyển `live` khi có credit và khóa thật.
+- **Quyết định (21/11/2026): mock toàn bộ khi xây dựng.** Không gọi CLI Higgsfield, ElevenLabs, Anthropic thật; không dùng khóa thật. Chỉ viết `Mock*Provider` (Higgsfield, giọng, LLM), `VIDFORGE_PROVIDER_MODE=demo` cố định. Bộ nối live (`higgsfield_cli`, elevenlabs, anthropic) làm sau, khi người dùng cho phép. FFmpeg vẫn dùng thật (cục bộ, không tốn tiền).
 - Việc chờ khóa/credit thật (không chặn build): kiểm `--idempotency-key`, `model_id` tiếng Việt + chọn giọng, chạy `shot01` thật, đo mã thoát, thử H.264 trên webview (làm được ngay khi có vỏ Tauri).
-- Bước tiếp theo: M0 (`cargo tauri init` trong app/src-tauri, Vite+React trong app/ui, hàng đợi job, bộ nối `higgsfield_cli` + mock).
+- Bước tiếp theo: M0 (`cargo tauri init` trong app/src-tauri, Vite+React trong app/ui, hàng đợi job, `Mock*Provider`).
