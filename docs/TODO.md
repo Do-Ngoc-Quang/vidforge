@@ -51,6 +51,6 @@ M1 giọng + Claude · M2 timeline/FFmpeg · M3 workspace đầu · M4 đủ 5 w
 - `--mode`: `t2v` (mặc định, không nhận tham chiếu), `omni_reference` (cần >=1 tham chiếu; mới được dùng start/end image), `video_edit` (đúng 1 video), `video_extension` (>=1 video, bắt buộc `--extension_mode backward|forward`).
 - Giới hạn: tối đa 50 tham chiếu, 30 ảnh (tính cả start/end).
 - Giá ước tính (`generate cost`): 5s 1080p = **80 credit**; 30s (720p mặc định) = **210 credit**. Seedance 2.0: 5s 1080p = 60 credit.
-- Khớp design.md: khoảng 4–30 giây đúng với CLI (đã xác nhận cận dưới 4; cận trên 30 chạy được, chưa thử 31+ do giới hạn lệnh).
+- Khớp design.md: khoảng 4–30 giây đúng với CLI (đã xác nhận: 3 bị từ chối, 31 bị từ chối, 4 và 30 hợp lệ).
 - Hệ quả cho trait: `VideoRequest` cần thêm `mode` và `draft`; ảnh tham chiếu phải dùng `omni_reference`, không dùng được với `t2v`.
-- Dùng `--draft` để xem thử trước khi chạy bản đầy đủ nhằm tiết kiệm credit (chưa kiểm giá nháp).
+- Dùng `--draft` để xem thử trước khi chạy bản đầy đủ nhằm tiết kiệm credit (giá nháp 4s: **12 credit**).
