@@ -39,3 +39,9 @@ M1 giọng + Claude · M2 timeline/FFmpeg · M3 workspace đầu · M4 đủ 5 w
 - [ ] `higgsfield auth login` (cần bạn đăng nhập trình duyệt)
 - [ ] `higgsfield model list --video --json` và `model get seedance_2_0`: ghi duration/resolution (1080p?)
 - [ ] Cập nhật mục "Hợp đồng trait" trong docs/design.md theo trên
+
+## F. Đã đăng nhập (21/11/2026)
+- Workspace duy nhất: `Private`, gói **free, 0 credit** -> chưa chạy được job thật; cần nạp credit/nâng gói trước khi chạy `shot01`. Đã `workspace set` workspace này (bắt buộc cho `model`/`account`).
+- `seedance_2_0` (Seedance 2.0): `--prompt` (bắt buộc), `--duration` (integer, mặc định 5), `--resolution` 480p/720p/**1080p**/4k (mặc định 720p), `--aspect_ratio` auto/16:9/9:16/4:3/3:4/1:1/21:9, `--generate_audio` (mặc định true), `--mode std|fast` (fast chỉ 480p/720p), `--bitrate_mode`, `--genre`.
+- Tối đa 9 ảnh, 3 video, 3 audio tham chiếu, tổng 12; audio tham chiếu cần kèm ảnh hoặc video.
+- Trong repo `VideoRequest.resolution` nên cho phép 480p–4k; khoảng `duration` thật chưa rõ (design.md ghi 4–30, CLI chỉ nói integer).
