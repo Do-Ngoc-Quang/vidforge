@@ -198,6 +198,12 @@ async fn execute(app: &Arc<App>, job: &Job) -> R<Value> {
             let mut p = store.project(pid).await?;
             let ws = app.workspace(&p.workspace_id)?;
             let mut prompt = ws.script_prompt(&p.topic)?;
+            // the local image model cannot draw text, charts or diagrams (it scribbles letters): ask for concrete objects instead
+            if app.providers.mode == "local" {
+                prompt.push_str("
+
+Lưu ý: hình do mô hình ảnh nhỏ vẽ nên không viết được chữ. Mỗi visual_prompt (tiếng Anh) phải mô tả MỘT cảnh vật thể cụ thể, ẩn dụ trực quan (ví dụ: cây mọc từ chồng đồng xu, đồng hồ cát, két sắt, người đứng trước đường chân trời). Tuyệt đối không biểu đồ, bảng, sơ đồ, biển báo, chữ hay số.");
+            }
             let target = match job.scene_id.as_deref() {
                 Some(id) => Some(store.scene(id).await?),
                 None => None,
@@ -210,9 +216,18 @@ Chỉ viết lại cảnh {} (giữ ý, viết hay hơn). Lời đọc hiện t�
                     sc.idx + 1, sc.narration
                 ));
             }
-            let text = app.providers.llm.complete(LlmRequest { system: "Bạn là biên kịch video. Chỉ trả về JSON.".into(), prompt, max_tokens: 4000 }).await?;
-            store.append_log(&job.id, &text).await?;
-            let script = parse_script(&text)?;
+            // small local models sometimes break the JSON shape: ask again up to 3 times
+            let mut tries = 0;
+            let script = loop {
+                tries += 1;
+                let text = app.providers.llm.complete(LlmRequest { system: "Bạn là biên kịch video. Chỉ trả về JSON.".into(), prompt: prompt.clone(), max_tokens: 4000 }).await?;
+                store.append_log(&job.id, &text).await?;
+                match parse_script(&text) {
+                    Ok(s) => break s,
+                    Err(e) if tries < 3 => store.append_log(&job.id, &format!("lần {tries} sai ({e}), thử lại")).await?,
+                    Err(e) => return Err(e.into()),
+                }
+            };
             if let Some(sc) = target {
                 let new = &script.scenes[0];
                 let prompt = if new.visual_prompt.trim().is_empty() { &sc.visual_prompt } else { &new.visual_prompt };

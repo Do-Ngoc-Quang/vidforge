@@ -89,3 +89,42 @@ export default function Jobs({ jobs, scenes, run }: { jobs: Job[]; scenes: Scene
     </div>
   )
 }
+
+/** Side panel of the voice & shots tab: running, failed and finished jobs at a glance. */
+export function JobsPanel({ jobs, scenes, run }: { jobs: Job[]; scenes: Scene[]; run: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> }) {
+  const running = jobs.filter(isActive)
+  const failed = jobs.filter((j) => isFailed(j) || j.status === 'canceled')
+  const done = jobs.filter((j) => j.status === 'succeeded')
+  const credits = jobs.reduce((n, j) => n + (j.result_json ? (JSON.parse(j.result_json).credits ?? 0) : 0), 0)
+  const no = (id: string | null) => {
+    const s = scenes.find((s) => s.id === id)
+    return s ? ` · cảnh ${s.idx + 1}` : ''
+  }
+  return (
+    <aside className="card jobs-panel">
+      <div className="row"><b className="grow">Tác vụ</b><span className="muted small">{credits} credit ước tính</span></div>
+      {running.length > 0 && <h5>Đang chạy · {running.length}</h5>}
+      {running.map((j) => (
+        <div key={j.id} className="jp-item">
+          <div className="row"><span className="grow">{KIND[j.kind] ?? j.kind}{no(j.scene_id)}</span><button className="small-btn" onClick={() => run('job_cancel', { id: j.id })}>Hủy</button></div>
+          {j.status === 'running' && <div className="bar"><div style={{ width: `${(j.progress ?? 0) * 100}%` }} /></div>}
+        </div>
+      ))}
+      {failed.length > 0 && <h5>Lỗi · {failed.length}</h5>}
+      {failed.map((j) => (
+        <div key={j.id} className="jp-item bad">
+          <div>{KIND[j.kind] ?? j.kind}{no(j.scene_id)} <span className="muted small">lần {j.attempts}</span></div>
+          {j.error && <div className="small">{j.error}</div>}
+          <button className="small-btn" onClick={() => run('job_retry', { id: j.id })}>Thử lại</button>
+        </div>
+      ))}
+      {done.length > 0 && (
+        <>
+          <div className="row"><h5 className="grow">Xong · {done.length}</h5><button className="link-btn small" onClick={() => run('job_clear', { projectId: jobs[0].project_id })}>Xóa</button></div>
+          {done.slice(0, 5).map((j) => <div key={j.id} className="small muted">✓ {KIND[j.kind] ?? j.kind}{no(j.scene_id)}</div>)}
+        </>
+      )}
+      {!jobs.length && <span className="muted small">Chưa có tác vụ.</span>}
+    </aside>
+  )
+}

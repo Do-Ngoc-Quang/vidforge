@@ -2,7 +2,7 @@ import { listen } from '@tauri-apps/api/event'
 import { ask, message, open } from '@tauri-apps/plugin-dialog'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { call, errText, fileUrl, fmt, meta, previewPath, type Asset, type Bundle, type Job, type LibraryItem, type Project, type Scene, type Workspace } from './api'
-import Jobs from './Jobs'
+import Jobs, { JobsPanel } from './Jobs'
 import StaleBanner from './StaleBanner'
 import Timeline from './Timeline'
 
@@ -116,17 +116,25 @@ export default function ProjectView({ id, workspace }: { id: string; workspace?:
       </nav>
       {error && <div className="error" onClick={() => setError('')}>{error}</div>}
       <section className="tab-body">
-        {tab === TABS[0] && <ScriptTab b={b} run={run} />}
-        {tab === TABS[1] && <MediaTab b={b} run={run} />}
+        {tab === TABS[0] && <ScriptTab b={b} run={run} workspace={workspace} />}
+        {tab === TABS[1] && (
+          <div className="media-grid">
+            <MediaTab b={b} run={run} />
+            <JobsPanel jobs={b.jobs} scenes={b.scenes} run={run} />
+          </div>
+        )}
         {tab === TABS[2] && <Timeline b={b} run={run} />}
         {tab === TABS[3] && (
           <div className="export-grid">
             <ExportTab b={b} run={run} />
-            <CheckTab b={b} run={run} />
+            <div className="stack">
+              <CheckTab b={b} run={run} />
+              <YouTube b={b} run={run} />
+            </div>
           </div>
         )}
       </section>
-      <Jobs jobs={b.jobs} scenes={b.scenes} run={run} />
+      {tab !== TABS[1] && <Jobs jobs={b.jobs} scenes={b.scenes} run={run} />}
     </div>
   )
 }
@@ -149,7 +157,7 @@ function useSaved() {
   return [wrap, badge] as const
 }
 
-function ScriptTab({ b, run }: TabProps) {
+function ScriptTab({ b, run, workspace }: TabProps & { workspace?: Workspace }) {
   const [p, setP] = useState<Project>(b.project)
   // sync only when the stored values change, so a reload does not wipe what is being typed
   useEffect(() => setP(b.project), [b.project.topic, b.project.aspect_ratio, b.project.outline]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -167,51 +175,67 @@ function ScriptTab({ b, run }: TabProps) {
     move(rest)
   }
   const total = b.scenes.reduce((n, s) => n + (s.duration_ms ?? readMs(s.narration)), 0)
+  const outline = b.project.outline.split('\n').filter(Boolean)
   return (
-    <div className="stack">
-      <div className="row"><label>Chủ đề</label>{badge}</div>
-      <textarea rows={3} value={p.topic} onChange={(e) => setP({ ...p, topic: e.target.value })} onBlur={() => p.topic !== b.project.topic && save(p)} />
-      <div className="row">
-        <label>Tỷ lệ</label>
-        <select value={p.aspect_ratio} onChange={(e) => save({ ...p, aspect_ratio: e.target.value })}>
-          <option value="16:9">16:9</option>
-          <option value="9:16">9:16 (Shorts)</option>
-        </select>
-        <button
-          className="primary"
-          disabled={busy || !p.topic.trim()}
-          onClick={async () => {
-            if (b.scenes.length && !(await ask('Viết lại kịch bản sẽ thay toàn bộ cảnh hiện có (tài sản cũ vẫn giữ). Tiếp tục?'))) return
-            await save(p)
-            run('script_generate', { projectId: b.project.id })
-          }}
-        >
-          {busy ? 'Claude đang viết…' : b.scenes.length ? 'Viết lại toàn bộ kịch bản (Claude)' : 'Viết dàn ý + kịch bản (Claude)'}
-        </button>
-        {b.scenes.length > 0 && <span className="muted small">{b.scenes.length} cảnh · khoảng {fmt(total)}</span>}
+    <div className="script-grid">
+      <div className="stack">
+        <div className="row"><h3 className="grow">Cảnh</h3><span className="muted small">{b.scenes.length} cảnh · đọc khoảng {fmt(total)}</span></div>
+        {b.scenes.map((s, i) => (
+          <SceneEditor
+            key={s.id}
+            s={s}
+            label={outline[i]}
+            run={run}
+            rewriting={b.jobs.some((j) => j.kind === 'script' && j.scene_id === s.id && active(j))}
+            dragOver={drag?.over === s.id && drag.id !== s.id}
+            onDragStart={() => setDrag({ id: s.id, over: null })}
+            onDragOver={() => drag && drag.over !== s.id && setDrag({ ...drag, over: s.id })}
+            onDrop={() => drop(s.id)}
+            onDragEnd={() => setDrag(null)}
+            onUp={i > 0 ? () => move(ids.map((x, k) => (k === i - 1 ? s.id : k === i ? ids[i - 1] : x))) : undefined}
+            onDown={i < ids.length - 1 ? () => move(ids.map((x, k) => (k === i + 1 ? s.id : k === i ? ids[i + 1] : x))) : undefined}
+          />
+        ))}
+        <button onClick={() => run('scene_add', { projectId: b.project.id })}>+ Thêm cảnh</button>
       </div>
-      {b.project.outline && (
+      <aside className="stack">
         <div className="card">
-          <b>Dàn ý</b>
-          <ol>{b.project.outline.split('\n').map((l, i) => <li key={i}>{l}</li>)}</ol>
+          <div className="row"><label>Chủ đề</label>{badge}</div>
+          <textarea rows={3} value={p.topic} onChange={(e) => setP({ ...p, topic: e.target.value })} onBlur={() => p.topic !== b.project.topic && save(p)} />
+          <label>Tỷ lệ</label>
+          <select value={p.aspect_ratio} onChange={(e) => save({ ...p, aspect_ratio: e.target.value })}>
+            <option value="16:9">16:9 · YouTube</option>
+            <option value="9:16">9:16 (Shorts)</option>
+          </select>
+          <button
+            className="primary"
+            disabled={busy || !p.topic.trim()}
+            onClick={async () => {
+              if (b.scenes.length && !(await ask('Viết lại kịch bản sẽ thay toàn bộ cảnh hiện có (tài sản cũ vẫn giữ). Tiếp tục?'))) return
+              await save(p)
+              run('script_generate', { projectId: b.project.id })
+            }}
+          >
+            {busy ? 'Claude đang viết…' : b.scenes.length ? 'Viết lại toàn bộ (Claude)' : 'Viết dàn ý + kịch bản (Claude)'}
+          </button>
+          {b.scenes.length > 0 && <span className="muted small">Viết lại sẽ thay {b.scenes.length} cảnh hiện có. Giọng và shot đã sinh được giữ lại cho đến khi bạn sinh lại.</span>}
         </div>
-      )}
-      {b.scenes.map((s, i) => (
-        <SceneEditor
-          key={s.id}
-          s={s}
-          run={run}
-          rewriting={b.jobs.some((j) => j.kind === 'script' && j.scene_id === s.id && active(j))}
-          dragOver={drag?.over === s.id && drag.id !== s.id}
-          onDragStart={() => setDrag({ id: s.id, over: null })}
-          onDragOver={() => drag && drag.over !== s.id && setDrag({ ...drag, over: s.id })}
-          onDrop={() => drop(s.id)}
-          onDragEnd={() => setDrag(null)}
-          onUp={i > 0 ? () => move(ids.map((x, k) => (k === i - 1 ? s.id : k === i ? ids[i - 1] : x))) : undefined}
-          onDown={i < ids.length - 1 ? () => move(ids.map((x, k) => (k === i + 1 ? s.id : k === i ? ids[i + 1] : x))) : undefined}
-        />
-      ))}
-      <button onClick={() => run('scene_add', { projectId: b.project.id })}>+ Thêm cảnh</button>
+        {outline.length > 0 && (
+          <div className="card">
+            <b>Dàn ý</b>
+            <ol className="outline">
+              {outline.map((l, i) => <li key={i}><span>{l}</span>{b.scenes[i] && <span className="muted mono small">{fmt(b.scenes[i].duration_ms ?? readMs(b.scenes[i].narration))}</span>}</li>)}
+            </ol>
+          </div>
+        )}
+        {workspace && (
+          <div className="card">
+            <b>Quy tắc của không gian</b>
+            <span className="muted small">{workspace.checklist.items.join(' · ')}</span>
+            <span className="muted small">Sửa trong Cài đặt của không gian.</span>
+          </div>
+        )}
+      </aside>
     </div>
   )
 }
@@ -219,8 +243,9 @@ function ScriptTab({ b, run }: TabProps) {
 /** Reading time estimate for Vietnamese narration, ~14 characters per second (same as the mock voice). */
 const readMs = (text: string) => Math.round((text.trim().length / 14) * 1000)
 
-function SceneEditor({ s, run, rewriting, dragOver, onDragStart, onDragOver, onDrop, onDragEnd, onUp, onDown }: {
+function SceneEditor({ s, label, run, rewriting, dragOver, onDragStart, onDragOver, onDrop, onDragEnd, onUp, onDown }: {
   s: Scene
+  label?: string
   run: Run
   rewriting: boolean
   dragOver: boolean
@@ -262,7 +287,8 @@ function SceneEditor({ s, run, rewriting, dragOver, onDragStart, onDragOver, onD
     >
       <div className="row">
         <span className="handle" title="Kéo để đổi thứ tự" onMouseDown={() => setDraggable(true)} onMouseUp={() => setDraggable(false)}>⠿</span>
-        <b>Cảnh {s.idx + 1}</b>
+        <b>{s.idx + 1}</b>
+        {label && <span className="pill step2">{label}</span>}
         <span className={`small ${est > 30000 ? 'bad' : 'muted'}`} title="Ước tính theo 14 ký tự/giây">
           đọc ≈ {fmt(est)}{est > 30000 && ' · dài hơn 30 giây, một shot không phủ hết'}
         </span>
@@ -416,6 +442,34 @@ function ExportTab({ b, run }: TabProps) {
   )
 }
 
+function YouTube({ b, run }: TabProps) {
+  const copy = (t: string) => navigator.clipboard?.writeText(t)
+  const [title, setTitle] = useState(b.project.title)
+  const [desc, setDesc] = useState(`${b.project.topic}\n\nNội dung được tạo với sự hỗ trợ của AI.`)
+  const [url, setUrl] = useState(b.project.youtube_url)
+  const done = !!b.project.published_at
+  return (
+    <div className="card">
+      <b>Đăng lên YouTube</b>
+      <div className="row"><label className="grow">Tiêu đề</label><button className="link-btn" onClick={() => copy(title)}>Sao chép</button></div>
+      <input value={title} onChange={(e) => setTitle(e.target.value)} />
+      <div className="row"><label className="grow">Mô tả</label><button className="link-btn" onClick={() => copy(desc)}>Sao chép</button></div>
+      <textarea rows={4} value={desc} onChange={(e) => setDesc(e.target.value)} />
+      <button onClick={() => call('open_studio').catch(() => {})}>Mở YouTube Studio ↗</button>
+      <div className="banner info small">Nhớ bật khai báo “Nội dung bị thay đổi hoặc tạo bằng AI” khi tải lên. Ứng dụng không đăng tự động.</div>
+      {b.project.ready && (done ? (
+        <button onClick={() => run('project_publish', { id: b.project.id, published: false, url: '' })}>Bỏ đánh dấu đã đăng</button>
+      ) : (
+        <>
+          <input value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://youtu.be/… (có thể bỏ trống)" aria-label="Liên kết YouTube" />
+          <button className="primary" onClick={() => run('project_publish', { id: b.project.id, published: true, url })}>Đánh dấu đã đăng</button>
+        </>
+      ))}
+      {!b.project.ready && <span className="muted small">Qua kiểm tra và bấm “Sẵn sàng đăng” để đánh dấu đã đăng.</span>}
+    </div>
+  )
+}
+
 function CheckTab({ b, run }: TabProps) {
   const ticks: boolean[] = JSON.parse(b.project.checklist_json)
   const allOk = ticks.length > 0 && ticks.every(Boolean)
@@ -441,9 +495,6 @@ function CheckTab({ b, run }: TabProps) {
         <button className="primary" disabled={!allOk || blockers.length > 0 || b.project.ready} onClick={() => save(ticks, true)}>Sẵn sàng đăng</button>
         {!b.project.ready && (blockers.length > 0 || !allOk) && <span className="muted small">Cần qua kiểm tra tự động và tick hết danh sách.</span>}
         {b.project.ready && <button onClick={() => save(ticks, false)}>Bỏ đánh dấu</button>}
-      </div>
-      <div className="card warn">
-        <p>Đăng thủ công trên YouTube Studio. Nhớ bật khai báo <b>nội dung bị thay đổi hoặc tạo bằng AI</b> khi tải lên. Ứng dụng không đăng tự động.</p>
       </div>
     </div>
   )

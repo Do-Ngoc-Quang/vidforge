@@ -5,7 +5,11 @@ import { call, errText, fileUrl, when, wsColor, type Card, type Project, type Wo
 import { Board, Home } from './Board'
 import ProjectView from './Project'
 
-type Info = { mode: string; warning: string | null; data_dir: string; ffmpeg: boolean; ffprobe: boolean; higgsfield_cli: boolean; elevenlabs_key: string; anthropic_key: string; providers: string[] }
+type Local = { ollama_ok: boolean; model: string; tts_ok: boolean; ollama: string; tts_python: string }
+type Info = { local: Local | null; mode: string; warning: string | null; data_dir: string; ffmpeg: boolean; ffprobe: boolean; higgsfield_cli: boolean; elevenlabs_key: string; anthropic_key: string; providers: string[] }
+
+/** The checks shown in the provider card: tools that must exist for the current mode. */
+const checks = (i: Info) => [i.ffmpeg, i.ffprobe, ...(i.local ? [i.local.ollama_ok, i.local.tts_ok] : [i.higgsfield_cli])]
 
 export default function App() {
   const [info, setInfo] = useState<Info | null>(null)
@@ -84,7 +88,7 @@ export default function App() {
         <div className="brand">
           <span className="logo">▶</span>
           VidForge
-          {info && <span className={`badge ${info.mode}`} title={info.warning ?? 'Mọi nhà cung cấp là bản giả lập, không tốn credit'}>{info.mode === 'demo' ? 'Demo' : info.mode}</span>}
+          {info && <span className={`badge ${info.mode}`} title={info.warning ?? 'Mọi nhà cung cấp là bản giả lập, không tốn credit'}>{info.mode === 'demo' ? 'Demo' : info.mode === 'local' ? 'Local' : info.mode}</span>}
         </div>
         <button className="search" onClick={() => setPalette(true)} title="Ctrl+K">
           <span>Tìm dự án, ý tưởng…</span>
@@ -121,21 +125,31 @@ export default function App() {
             <summary>
               <i className="dot" style={{ background: info.ffmpeg && info.ffprobe ? '#f2b01e' : '#d64541' }} />
               <b>Nhà cung cấp</b>
-              <span className="muted small">{[info.ffmpeg, info.ffprobe, info.higgsfield_cli, info.elevenlabs_key.includes('có'), info.anthropic_key.includes('có')].filter(Boolean).length}/5 sẵn sàng</span>
+              <span className="muted small">{checks(info).filter(Boolean).length}/{checks(info).length} sẵn sàng</span>
             </summary>
             <ul>
               <li className={info.ffmpeg ? 'ok' : 'bad'}>ffmpeg {info.ffmpeg ? 'có' : 'thiếu'}</li>
               <li className={info.ffprobe ? 'ok' : 'bad'}>ffprobe {info.ffprobe ? 'có' : 'thiếu'}</li>
-              <li>Higgsfield CLI: {info.higgsfield_cli ? 'đã cài' : 'chưa cài'} (demo không gọi)</li>
-              <li>ElevenLabs: {info.elevenlabs_key}</li>
-              <li>Anthropic: {info.anthropic_key}</li>
+              {info.local ? (
+                <>
+                  <li className={info.local.ollama_ok ? 'ok' : 'bad'} title={info.local.ollama}>Ollama ({info.local.model}) {info.local.ollama_ok ? 'có' : 'thiếu'}</li>
+                  <li className={info.local.tts_ok ? 'ok' : 'bad'} title={info.local.tts_python}>VieNeu-TTS {info.local.tts_ok ? 'có' : 'thiếu'}</li>
+                  <li className="muted">Hình: bản giả lập (chưa có bộ sinh hình local)</li>
+                </>
+              ) : (
+                <>
+                  <li>Higgsfield CLI: {info.higgsfield_cli ? 'đã cài' : 'chưa cài'} (demo không gọi)</li>
+                  <li>ElevenLabs: {info.elevenlabs_key}</li>
+                  <li>Anthropic: {info.anthropic_key}</li>
+                </>
+              )}
               <li>Đang dùng: {info.providers.join(', ')}</li>
-              {info.warning && <li className="bad">{info.warning}</li>}
+              {info.warning && <li className={info.mode === 'local' ? 'muted' : 'bad'}>{info.warning}</li>}
               <li className="muted small">Dữ liệu: {info.data_dir}</li>
             </ul>
           </details>
         )}
-        {info && <div className="muted small provider-note">{info.mode === 'demo' ? 'Đang chạy mock · không gọi dịch vụ thật' : info.mode}</div>}
+        {info && <div className="muted small provider-note">{info.mode === 'demo' ? 'Đang chạy mock · không gọi dịch vụ thật' : info.mode === 'local' ? 'Chữ và giọng chạy local · hình còn là mock' : info.mode}</div>}
         {error && <div className="error" onClick={() => setError('')}>{error}</div>}
       </aside>
       <main className="main">

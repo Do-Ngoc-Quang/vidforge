@@ -28,7 +28,7 @@ export type Project = {
   youtube_url: string
 }
 /** project_list row: project plus progress counts. */
-export type Card = Project & { thumb: string | null; scenes: number; voiced: number; shot: number; blockers: number }
+export type Card = Project & { thumb: string | null; scenes: number; voiced: number; shot: number; blockers: number; credits: number }
 export type Idea = { id: string; workspace_id: string; title: string; note: string; created_at: string }
 
 export const STEPS = ['Kịch bản', 'Giọng & cảnh', 'Dựng', 'Sẵn sàng', 'Đã đăng'] as const

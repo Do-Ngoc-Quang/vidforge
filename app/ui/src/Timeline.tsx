@@ -267,8 +267,10 @@ function Inspector({ c, b, apply, onDelete }: { c: Clip; b: Bundle; apply: (op: 
     <div className="inspector-form">
       <b>{TRACK_NAME[track.idx]} · {asset ? `${asset.kind} v${asset.version}` : 'chữ'}</b>
       <label>Bắt đầu (s) <input type="number" step={0.1} min={0} value={sec(d.start_ms)} onChange={(e) => setD({ ...d, start_ms: ms(e.target.value) })} /></label>
+      <h5>Cắt</h5>
       {track.kind !== 'text' && <label>Cắt đầu – in (s) <input type="number" step={0.1} min={0} value={sec(d.in_ms)} onChange={(e) => setD({ ...d, in_ms: ms(e.target.value) })} /></label>}
       <label>{track.kind === 'text' ? 'Kết thúc sau (s)' : 'Cắt cuối – out (s)'} <input type="number" step={0.1} min={0} value={sec(d.out_ms)} onChange={(e) => setD({ ...d, out_ms: e.target.value === '' ? null : ms(e.target.value) })} /></label>
+      {track.kind !== 'text' && <h5>Âm lượng</h5>}
       {track.kind !== 'text' && <label>Âm lượng <input type="range" min={0} max={2} step={0.05} value={d.volume} onChange={(e) => setD({ ...d, volume: +e.target.value })} /> {d.volume.toFixed(2)}</label>}
       {versions.length > 1 && (
         <label>
@@ -280,6 +282,7 @@ function Inspector({ c, b, apply, onDelete }: { c: Clip; b: Bundle; apply: (op: 
       )}
       {track.kind === 'video' && (
         <>
+          <h5>Khung hình &amp; màu</h5>
           <label>
             Khung hình
             <select value={tr.fit ?? 'contain'} onChange={(e) => setTr({ ...tr, fit: e.target.value as Transform['fit'] })}>

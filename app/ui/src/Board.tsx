@@ -23,7 +23,7 @@ export function Home({ workspaces, projects, onWorkspace, onOpen }: {
   const stats = [
     ['Sẵn sàng đăng', live.filter((p) => stepOf(p) === 3).length],
     ['Đã đăng tuần này', live.filter((p) => p.published_at && new Date(p.published_at.replace(' ', 'T') + 'Z').getTime() > weekAgo).length],
-    ['Đang dở', today.length],
+    ['Credit ước tính', Math.round(live.reduce((n, p) => n + p.credits, 0))],
   ] as const
   return (
     <div className="home">
@@ -187,6 +187,7 @@ export function Board({ ws, color, projects, onOpen, onError, onNew }: {
             <section key={s} className="col">
               <h4>{s} <span className="muted">{col.length}</span></h4>
               {col.map((p) => <BoardCard key={p.id} p={p} onOpen={() => onOpen(p.id)} onError={onError} />)}
+              {!col.length && <div className="empty-col">Chưa có dự án</div>}
             </section>
           )
         })}

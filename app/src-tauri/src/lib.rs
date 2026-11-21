@@ -31,23 +31,29 @@ fn on_path(bin: &str) -> bool {
 
 #[tauri::command]
 fn providers_check(app: S<'_>) -> Value {
-    let demo = app.providers.mode == "demo";
+    let mode = app.providers.mode.as_str();
     let key = |k: &str| match std::env::var(k) {
-        _ if demo => "không cần (demo)",
-        Ok(v) if v.starts_with("demo-") => "demo",
-        Ok(v) if !v.is_empty() => "set",
-        _ => "missing",
+        _ if mode != "live" => format!("không cần ({mode})"),
+        Ok(v) if v.starts_with("demo-") => "demo".into(),
+        Ok(v) if !v.is_empty() => "set".into(),
+        _ => "missing".into(),
     };
+    // local mode: are the tools where the config says
+    let local = app.providers.local.as_ref().map(|c| {
+        let found = |p: &Path| p.exists() || on_path(&p.to_string_lossy());
+        json!({ "ollama_ok": found(&c.ollama_exe), "model": c.llm_model, "tts_ok": c.tts_python.exists(), "ollama": c.ollama_exe, "tts_python": c.tts_python })
+    });
     json!({
-        "mode": app.providers.mode,
+        "mode": mode,
         "warning": app.providers.warning,
         "data_dir": app.data_dir,
         "ffmpeg": on_path(&vidforge_engine::ffmpeg_bin()),
         "ffprobe": on_path(&vidforge_engine::ffprobe_bin()),
-        // only checks the binary exists; demo mode never calls it
+        // only checks the binary exists; demo and local never call it
         "higgsfield_cli": on_path("higgsfield"),
         "elevenlabs_key": key("ELEVENLABS_API_KEY"),
         "anthropic_key": key("ANTHROPIC_API_KEY"),
+        "local": local,
         "providers": [app.providers.llm.name(), app.providers.voice.name(), app.providers.video.name()],
     })
 }
@@ -176,6 +182,8 @@ struct ProjectCard {
     voiced: usize,
     shot: usize,
     blockers: usize,
+    /// credits spent on the project's generated assets (estimate, from asset meta)
+    credits: f64,
 }
 
 #[tauri::command]
@@ -185,14 +193,28 @@ async fn project_list(app: S<'_>, include_archived: Option<bool>) -> R<Vec<Proje
     for p in app.store.projects().await?.into_iter().filter(|p| include_archived.unwrap_or(false) || !p.archived) {
         let st = timeline::status(&app.store, &p.id).await?;
         let assets = app.store.assets(&p.id).await?;
+        let credits: f64 = assets.iter().filter_map(|a| a.meta_json.as_deref().and_then(|m| serde_json::from_str::<Value>(m).ok()).and_then(|m| m["credits"].as_f64())).sum();
         let first = app.store.scenes(&p.id).await?.into_iter().next();
         let shot = first.and_then(|sc| assets.iter().filter(|a| a.scene_id.as_deref() == Some(&sc.id) && a.kind == "video").max_by_key(|a| a.version).cloned());
         let thumb = shot.map(|v| {
             assets.iter().find(|a| a.kind == "proxy" && a.meta_json.as_deref().is_some_and(|m| m.contains(&v.id))).map(|a| a.path.clone()).unwrap_or(v.path)
         });
-        out.push(ProjectCard { thumb, scenes: st.scenes, voiced: st.voiced, shot: st.shot, blockers: st.blockers.len(), project: p });
+        out.push(ProjectCard { thumb, scenes: st.scenes, voiced: st.voiced, shot: st.shot, blockers: st.blockers.len(), credits, project: p });
     }
     Ok(out)
+}
+
+/// Open YouTube Studio in the default browser. Only that site, so the UI cannot launch arbitrary URLs.
+#[tauri::command]
+fn open_studio() -> R<()> {
+    let url = "https://studio.youtube.com";
+    #[cfg(windows)]
+    let r = std::process::Command::new("cmd").args(["/C", "start", "", url]).spawn();
+    #[cfg(target_os = "macos")]
+    let r = std::process::Command::new("open").arg(url).spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let r = std::process::Command::new("xdg-open").arg(url).spawn();
+    r.map(|_| ()).map_err(|e| AppError(format!("không mở được trình duyệt: {e}")))
 }
 
 #[tauri::command]
@@ -415,11 +437,15 @@ async fn shot_estimate(app: S<'_>, project_id: String, draft: bool, resolution: 
     let scenes = targets(&app, &project_id, "video", only_missing.unwrap_or(false)).await?;
     let mut credits = 0.0;
     for sc in &scenes {
-        credits += estimate_credits(&video_request(&app, sc, draft, &resolution).await?);
+        let r = video_request(&app, sc, draft, &resolution).await?;
+        // local images cost nothing
+        if app.providers.mode != "local" {
+            credits += estimate_credits(&r);
+        }
     }
     let count = scenes.len();
     let no_voice = scenes.iter().filter(|s| s.duration_ms.is_none()).count();
-    Ok(json!({ "count": count, "credits": credits, "no_voice": no_voice, "note": "ước tính theo bảng giá generate cost đã ghi trong TODO, demo không trừ credit" }))
+    Ok(json!({ "count": count, "credits": credits, "no_voice": no_voice, "note": if app.providers.mode == "local" { "tạo hình trên máy bằng Stable Diffusion, miễn phí; mỗi ảnh khoảng 10 giây" } else { "ước tính theo bảng giá generate cost đã ghi trong TODO, demo không trừ credit" } }))
 }
 
 #[tauri::command]
@@ -615,7 +641,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             providers_check, workspace_list, project_list, project_create, project_open, project_update,
-            project_archive, project_duplicate, project_publish, idea_list, idea_add, idea_delete, idea_start, workspace_template, workspace_save,
+            project_archive, open_studio, project_duplicate, project_publish, idea_list, idea_add, idea_delete, idea_start, workspace_template, workspace_save,
             workspace_add_reference, voice_test, library_list, library_import, library_delete, library_use, scene_reorder, scene_rewrite,
             script_generate, scene_add, scene_update, scene_delete, voice_generate, voice_generate_all,
             shot_estimate, shot_generate, shots_generate_all, asset_import, asset_waveform,

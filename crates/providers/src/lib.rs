@@ -1,5 +1,6 @@
 //! Provider traits and demo (`Mock*`) implementations. Live adapters (higgsfield_cli, elevenlabs,
 //! anthropic) come later; until then every mode resolves to the mocks.
+pub mod local;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -134,21 +135,37 @@ pub struct Providers {
     pub llm: std::sync::Arc<dyn LlmProvider>,
     /// Set when the requested mode is not available and demo was used instead.
     pub warning: Option<String>,
+    /// Paths of the local tools when running in `local` mode.
+    pub local: Option<local::LocalCfg>,
 }
 
-/// Build providers from `VIDFORGE_PROVIDER_MODE` (demo | live). Live adapters are not built yet,
-/// so live falls back to demo with a warning.
+/// Build providers from `VIDFORGE_PROVIDER_MODE`:
+/// - `demo` (default): everything mocked.
+/// - `local`: free local text (Ollama), voice (VieNeu) and images with a pan/zoom (Stable Diffusion via sd.cpp).
+/// Paid/live adapters do not exist, so any other value falls back to demo with a warning.
 pub fn from_env(work_dir: &Path) -> Providers {
     let mode = std::env::var("VIDFORGE_PROVIDER_MODE").unwrap_or_else(|_| "demo".into());
-    let warning = (mode != "demo").then(|| format!("Chế độ '{mode}' chưa có bộ nối thật; đang dùng demo (Mock*Provider)."));
-    let mock_dir = work_dir.join("mock-remote");
-    Providers {
-        mode: "demo".into(),
-        video: std::sync::Arc::new(MockVideoProvider { dir: mock_dir, seconds_per_job: 3.0 }),
-        voice: std::sync::Arc::new(MockVoiceProvider),
-        llm: std::sync::Arc::new(MockLlmProvider),
-        warning,
+    let mock_video = || -> std::sync::Arc<dyn VideoProvider> { std::sync::Arc::new(MockVideoProvider { dir: work_dir.join("mock-remote"), seconds_per_job: 3.0 }) };
+    if mode == "local" {
+        let cfg = local::LocalCfg::from_env();
+        match local::LocalVoice::new(&cfg, work_dir).and_then(|v| Ok((v, local::StillsVideo::new(cfg.clone(), work_dir)?))) {
+            Ok((voice, video)) => {
+                return Providers {
+                    mode: "local".into(),
+                    video: std::sync::Arc::new(video),
+                    voice: std::sync::Arc::new(voice),
+                    llm: std::sync::Arc::new(local::OllamaLlm::new(cfg.clone())),
+                    warning: Some("Chế độ local: chữ, giọng và hình chạy trên máy, không tốn phí.".into()),
+                    local: Some(cfg),
+                };
+            }
+            Err(e) => {
+                return Providers { mode: "demo".into(), video: mock_video(), voice: std::sync::Arc::new(MockVoiceProvider), llm: std::sync::Arc::new(MockLlmProvider), warning: Some(format!("Không bật được chế độ local ({e}); đang dùng demo.")), local: None };
+            }
+        }
     }
+    let warning = (mode != "demo").then(|| format!("Chế độ '{mode}' chưa có bộ nối thật; đang dùng demo (Mock*Provider)."));
+    Providers { mode: "demo".into(), video: mock_video(), voice: std::sync::Arc::new(MockVoiceProvider), llm: std::sync::Arc::new(MockLlmProvider), warning, local: None }
 }
 
 fn now_ms() -> u128 {
